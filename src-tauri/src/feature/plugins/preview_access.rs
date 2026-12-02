@@ -3,6 +3,10 @@
 use crate::core::{
     plugins::{
         derived_data::{PluginDerivedDataLedger, PluginPreviewRevision},
+        jobs::{
+            PluginJobFinish, PluginJobIssue, PluginJobLease, PluginJobStore, PluginPreviewJob,
+            PluginWorkerActivity, PluginWorkerResult,
+        },
         preview_access::{
             HeldPluginPreviewApproval, PluginPreviewApproval, PluginPreviewStorage,
             MAX_PLUGIN_PREVIEW_BYTES, MAX_PLUGIN_PREVIEW_CHUNK,
@@ -11,7 +15,7 @@ use crate::core::{
     },
     AppError, AppResult,
 };
-use mundam_plugin_sdk::Permission;
+use mundam_plugin_sdk::{Permission, WorkerAbi};
 use std::{future::Future, ops::Range, sync::Arc, time::Duration};
 use tokio::time::{sleep_until, Instant};
 use tokio_util::sync::CancellationToken;
@@ -19,7 +23,7 @@ use uuid::Uuid;
 
 use super::{inspector::verify_approved_package, PluginService};
 
-const MAX_LEASE_TIME: Duration = Duration::from_secs(15);
+pub(crate) const MAX_LEASE_TIME: Duration = Duration::from_secs(15);
 const MAX_READ_CALLS: usize = 32;
 const MAX_DELIVERED_BYTES: usize = MAX_PLUGIN_PREVIEW_BYTES;
 
@@ -48,6 +52,8 @@ pub struct PluginPreviewAttempt {
     pub plugin_id: String,
     pub worker_id: String,
     pub package_digest: [u8; 32],
+    pub activation_epoch: String,
+    pub background: bool,
     pub selected_asset_id: String,
     pub preview_revision: PluginPreviewRevision,
     pub deadline: Instant,
@@ -57,10 +63,68 @@ pub struct PluginPreviewAttempt {
 /// Verified worker bytes paired with the preview capability from the same approval.
 pub struct ApprovedPluginWorker {
     module: Vec<u8>,
+    abi: WorkerAbi,
     preview: ApprovedPluginPreview,
 }
 
 impl ApprovedPluginWorker {
+    /// Identifies the verified executable contract independently of the guest bytes.
+    pub fn abi(&self) -> WorkerAbi {
+        self.abi
+    }
+
+    /// Executes this admission with the native Windows helper provisioned by the host.
+    ///
+    /// # Errors
+    /// Rejects invalid admission state and propagates failures from the confined supervisor.
+    #[cfg(windows)]
+    pub async fn execute_lpac(
+        self,
+        helper: &mundam_runtime_transport::windows::LpacHelper,
+    ) -> AppResult<mundam_runtime_transport::Outcome> {
+        use mundam_runtime_transport::{preview::PreviewMode, Outcome};
+
+        let mode = match self.abi {
+            WorkerAbi::PreviewProbeV1 => PreviewMode::Core,
+            WorkerAbi::WitPreviewCheckV1 => PreviewMode::Signature,
+            WorkerAbi::WitImageHistogramV1 => PreviewMode::Histogram,
+        };
+        let (module, mut preview) = self.admit_launch().await?;
+        let deadline = preview.lease.deadline;
+        let cancellation = preview.lease.cancellation.clone();
+        let offer = preview.offer();
+        let size =
+            u32::try_from(offer.byte_count).map_err(|_| AppError::InvalidProcessingOutput)?;
+        let result = helper
+            .run_preview_in_mode(
+                &module,
+                size,
+                mode,
+                deadline,
+                cancellation.cancelled_owned(),
+                &mut preview,
+            )
+            .await;
+        match result {
+            Ok(outcome) => {
+                if matches!(
+                    outcome,
+                    Outcome::Completed(_)
+                        | Outcome::ComponentCompleted(_)
+                        | Outcome::HistogramCompleted(_)
+                ) {
+                    let _approval = preview.lock_approval().await?;
+                    preview.lease.revalidate_source().await?;
+                }
+                Ok(outcome)
+            }
+            Err(error) => Err(match error.downcast::<AppError>() {
+                Ok(error) => error,
+                Err(error) => error.into(),
+            }),
+        }
+    }
+
     /// Rechecks the approval and source at the point where the supervisor admits a launch.
     ///
     /// # Errors
@@ -79,7 +143,113 @@ pub struct ApprovedPluginPreview {
     lease: PluginPreviewLease,
 }
 
+#[cfg(windows)]
+impl mundam_runtime_transport::preview::PreviewBroker for &mut ApprovedPluginPreview {
+    async fn read(
+        &mut self,
+        request: mundam_runtime_transport::preview::PreviewRead,
+    ) -> std::io::Result<Vec<u8>> {
+        let handle = self.offer().handle;
+        ApprovedPluginPreview::read(
+            self,
+            handle,
+            request.offset as usize,
+            request.length as usize,
+        )
+        .await
+        .map(<[u8]>::to_vec)
+        .map_err(std::io::Error::other)
+    }
+}
+
 impl PluginService {
+    /// Queries activity for approvals in the active catalog, including during safe mode.
+    /// # Errors
+    /// Propagates registry and catalog read failures.
+    pub async fn worker_activity(
+        &self,
+        jobs: &dyn PluginJobStore,
+        catalog_id: &str,
+    ) -> AppResult<Vec<PluginWorkerActivity>> {
+        let scopes = self.registry.worker_activity_scopes(catalog_id).await?;
+        jobs.activity(&scopes).await
+    }
+
+    /// Persists one host-approved WIT preview request while the registry holds its consent.
+    /// # Errors
+    /// Rejects incompatible workers, missing consent, and catalog failures.
+    pub async fn enqueue_wit_preview(
+        &self,
+        jobs: &dyn PluginJobStore,
+        ledger: Arc<dyn PluginDerivedDataLedger>,
+        storage: &dyn PluginPreviewStorage,
+        attempt: PluginPreviewAttempt,
+    ) -> AppResult<Option<String>> {
+        let worker_id = attempt.worker_id.clone();
+        let worker = self.prepare_signed_worker(ledger, storage, attempt).await?;
+        if !worker.abi().is_wit_preview() {
+            return Err(AppError::FormatNotSupported("Plugin worker ABI".into()));
+        }
+        let preview = &worker.preview;
+        let _approval = preview.lock_approval().await?;
+        jobs.enqueue(
+            &PluginPreviewJob {
+                approval: preview.approval.clone(),
+                worker_id,
+                asset_id: preview.lease.asset_id.clone(),
+                source_revision: preview.lease.revision,
+            },
+            None,
+        )
+        .await
+    }
+
+    /// Fences result publication against revocation until the catalog commits.
+    /// # Errors
+    /// Propagates registry and catalog failures so a lease can recover the job.
+    pub async fn publish_wit_preview(
+        &self,
+        jobs: &dyn PluginJobStore,
+        lease: &PluginJobLease,
+        signature: [u8; 8],
+    ) -> AppResult<bool> {
+        if signature != *b"RIFFWEBP" {
+            self.require_activation_available()?;
+            return jobs
+                .finish(
+                    lease,
+                    PluginJobFinish::Failed(PluginJobIssue::InvalidWorker),
+                )
+                .await;
+        }
+        self.publish_worker_result(jobs, lease, PluginWorkerResult::PreviewSignature)
+            .await
+    }
+
+    /// Commits the typed worker output while holding the approval for its lease.
+    /// # Errors
+    /// Rejects safe mode and propagates catalog or registry errors.
+    pub(crate) async fn publish_worker_result(
+        &self,
+        jobs: &dyn PluginJobStore,
+        lease: &PluginJobLease,
+        result: PluginWorkerResult,
+    ) -> AppResult<bool> {
+        self.require_activation_available()?;
+        let approval = self
+            .registry
+            .lock_preview_approval(&lease.work.approval)
+            .await?;
+        let finish = if approval.is_some() {
+            PluginJobFinish::Succeeded(result)
+        } else {
+            PluginJobFinish::Obsolete
+        };
+        let committed = jobs.finish(lease, finish).await?;
+        drop(approval);
+        Ok(committed)
+    }
+
     /// Binds a worker's preview to the signed package, current consent and host selection.
     ///
     /// # Errors
@@ -93,51 +263,62 @@ impl PluginService {
     ) -> AppResult<ApprovedPluginWorker> {
         self.require_activation_available()?;
         let deadline = attempt.deadline.min(Instant::now() + MAX_LEASE_TIME);
-        let (approval, module) = within_attempt(deadline, &attempt.cancellation, async {
+        let (catalog_id, locked) = within_attempt(deadline, &attempt.cancellation, async {
             let catalog_id = ledger.plugin_catalog_id().await?;
-            let executor = self.executor.ok_or_else(preview_denied)?;
-            let api_version = self.api_version.clone();
             let locked = self
                 .registry
                 .lock_approved_package(&catalog_id, &attempt.plugin_id)
                 .await?
                 .ok_or_else(preview_denied)?;
-            let expected_digest = attempt.package_digest;
-            let worker_id = attempt.worker_id.clone();
-            tokio::task::spawn_blocking(move || {
-                let package = locked.package();
-                if package.digest != expected_digest || package.activation_epoch.is_empty() {
-                    return Err(preview_denied());
-                }
-                let verified = verify_approved_package(package, executor, &api_version)?;
-                let manifest = verified.manifest().manifest();
-                let module = match (&manifest.worker, verified.worker_module()) {
-                    (Some(worker), Some(module)) if worker.id == worker_id => module,
-                    _ => return Err(preview_denied()),
-                };
-                if [Permission::SelectionRead, Permission::AssetPreviewRead]
-                    .iter()
-                    .any(|permission| {
-                        !package.permissions.contains(permission)
-                            || !(manifest.permissions.contains(permission)
-                                || manifest.optional_permissions.contains(permission))
-                    })
-                {
-                    return Err(preview_denied());
-                }
-                let approval = PluginPreviewApproval {
-                    catalog_id,
-                    plugin_id: package.id.clone(),
-                    publisher_fingerprint: package.publisher.fingerprint,
-                    package_digest: package.digest,
-                    activation_epoch: package.activation_epoch.clone(),
-                };
-                Ok((approval, module.to_vec()))
-            })
-            .await
-            .map_err(|_| AppError::Internal("Plugin preview verification task failed".into()))?
+            Ok((catalog_id, locked))
         })
         .await?;
+        let executor = self.executor.ok_or_else(preview_denied)?;
+        let api_version = self.api_version.clone();
+        let expected_digest = attempt.package_digest;
+        let expected_epoch = attempt.activation_epoch;
+        let background = attempt.background;
+        let worker_id = attempt.worker_id;
+        // Keep ownership of the approval guard until bounded verification actually exits.
+        let verified = tokio::task::spawn_blocking(move || {
+            let package = locked.package();
+            if package.digest != expected_digest
+                || package.activation_epoch.is_empty()
+                || package.activation_epoch != expected_epoch
+            {
+                return Err(preview_denied());
+            }
+            let verified = verify_approved_package(package, executor, &api_version)?;
+            let manifest = verified.manifest().manifest();
+            let (worker, module) = match (&manifest.worker, verified.worker_module()) {
+                (Some(worker), Some(module)) if worker.id == worker_id => (worker, module),
+                _ => return Err(preview_denied()),
+            };
+            let mut required = vec![Permission::SelectionRead, Permission::AssetPreviewRead];
+            if background {
+                required.push(Permission::ThumbnailPublishedWorker);
+            }
+            if required.iter().any(|permission| {
+                !package.permissions.contains(permission)
+                    || !(manifest.permissions.contains(permission)
+                        || manifest.optional_permissions.contains(permission))
+            }) {
+                return Err(preview_denied());
+            }
+            let approval = PluginPreviewApproval {
+                catalog_id,
+                plugin_id: package.id.clone(),
+                publisher_fingerprint: package.publisher.fingerprint,
+                package_digest: package.digest,
+                activation_epoch: package.activation_epoch.clone(),
+                background,
+            };
+            Ok((approval, module.to_vec(), worker.abi))
+        })
+        .await
+        .map_err(|_| AppError::Internal("Plugin preview verification task failed".into()))?;
+        ensure_active(deadline, &attempt.cancellation)?;
+        let (approval, module, abi) = verified?;
         let lease = prepare_image_preview(
             ledger,
             storage,
@@ -153,7 +334,11 @@ impl PluginService {
             lease,
         };
         let _approval = preview.lock_approval().await?;
-        Ok(ApprovedPluginWorker { module, preview })
+        Ok(ApprovedPluginWorker {
+            module,
+            abi,
+            preview,
+        })
     }
 }
 

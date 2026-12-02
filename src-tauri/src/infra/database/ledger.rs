@@ -515,6 +515,7 @@ impl SqliteAssetLedger {
                     asset_id: asset.id.clone(),
                     path: thumbnail_path.clone(),
                     format: asset.format_type.clone(),
+                    published_at_ms: None,
                 })?;
             }
             LedgerCommand::UpdateAssetColors(_) => {

@@ -57,6 +57,44 @@ impl SqlitePluginRegistry {
 
 #[async_trait]
 impl PluginRegistry for SqlitePluginRegistry {
+    async fn worker_activity_scopes(
+        &self,
+        catalog_id: &str,
+    ) -> AppResult<Vec<crate::core::plugins::jobs::PluginWorkerActivityScope>> {
+        use crate::core::plugins::jobs::PluginWorkerActivityScope;
+        let rows: Vec<(String, String, String, String, bool)> = sqlx::query_as(
+            "SELECT plugin.id, approval.activation_epoch, lower(hex(plugin.package_digest)),
+                lower(hex(plugin.publisher_fingerprint)),
+                EXISTS (SELECT 1 FROM json_each(approval.permissions) WHERE value = 'worker.thumbnailPublished')
+             FROM plugin_catalog_activations AS approval
+             JOIN installed_plugins AS plugin ON plugin.id = approval.plugin_id AND plugin.package_digest = approval.package_digest
+             JOIN plugin_publishers AS publisher ON publisher.namespace = plugin.publisher AND publisher.fingerprint = plugin.publisher_fingerprint
+             WHERE approval.catalog_id = ? AND publisher.revoked_at IS NULL
+                AND EXISTS (SELECT 1 FROM json_each(approval.permissions) WHERE value = 'selection.read')
+                AND EXISTS (SELECT 1 FROM json_each(approval.permissions) WHERE value = 'assetPreview.read')",
+        ).bind(catalog_id).fetch_all(&self.0).await?;
+        Ok(rows
+            .into_iter()
+            .map(
+                |(
+                    plugin_id,
+                    activation_epoch,
+                    package_digest,
+                    publisher_fingerprint,
+                    background,
+                )| {
+                    PluginWorkerActivityScope {
+                        plugin_id,
+                        activation_epoch,
+                        package_digest,
+                        publisher_fingerprint,
+                        background,
+                    }
+                },
+            )
+            .collect())
+    }
+
     async fn trust_publisher(&self, anchor: &PublisherAnchor) -> AppResult<()> {
         let mut transaction = self.0.begin_with("BEGIN IMMEDIATE").await?;
         let outcome = sqlx::query(
@@ -238,6 +276,20 @@ impl PluginRegistry for SqlitePluginRegistry {
         select_approved(&mut connection, catalog_id, None).await
     }
 
+    async fn background_thumbnail_activations(
+        &self,
+        catalog_id: &str,
+        published_at_ms: i64,
+    ) -> AppResult<Vec<(String, String)>> {
+        Ok(sqlx::query_as(
+            "SELECT approval.plugin_id, approval.activation_epoch FROM plugin_catalog_activations AS approval
+             WHERE approval.catalog_id = ?1 AND approval.approved_at_ms > 0 AND approval.approved_at_ms < ?2
+               AND EXISTS (SELECT 1 FROM json_each(approval.permissions) WHERE value = 'worker.thumbnailPublished')
+               AND EXISTS (SELECT 1 FROM json_each(approval.permissions) WHERE value = 'assetPreview.read')
+             ORDER BY approval.plugin_id"
+        ).bind(catalog_id).bind(published_at_ms).fetch_all(&self.0).await?)
+    }
+
     async fn lock_approved_package(
         &self,
         catalog_id: &str,
@@ -275,6 +327,8 @@ impl PluginRegistry for SqlitePluginRegistry {
                         WHERE value = 'selection.read')
                     AND EXISTS (SELECT 1 FROM json_each(approval.permissions)
                         WHERE value = 'assetPreview.read')
+                    AND (?6 = 0 OR EXISTS (SELECT 1 FROM json_each(approval.permissions)
+                        WHERE value = 'worker.thumbnailPublished'))
             )",
         )
         .bind(&approval.catalog_id)
@@ -282,6 +336,7 @@ impl PluginRegistry for SqlitePluginRegistry {
         .bind(approval.package_digest.as_slice())
         .bind(approval.publisher_fingerprint.as_slice())
         .bind(&approval.activation_epoch)
+        .bind(approval.background)
         .fetch_one(&mut *transaction)
         .await?;
         Ok(active.then(|| {
@@ -332,8 +387,8 @@ impl PluginRegistry for SqlitePluginRegistry {
             .map_err(|_| AppError::Internal("Could not encode plugin permissions".into()))?;
         let written = sqlx::query(
             "INSERT INTO plugin_catalog_activations
-                (catalog_id, plugin_id, package_digest, permissions, activation_epoch)
-             SELECT ?1, plugin.id, plugin.package_digest, ?4, ?6
+                (catalog_id, plugin_id, package_digest, permissions, activation_epoch, approved_at_ms)
+             SELECT ?1, plugin.id, plugin.package_digest, ?4, ?6, CAST(unixepoch('subsec') * 1000 AS INTEGER)
              FROM installed_plugins AS plugin
              JOIN plugin_publishers AS publisher ON publisher.namespace = plugin.publisher
                  AND publisher.fingerprint = plugin.publisher_fingerprint
@@ -341,7 +396,7 @@ impl PluginRegistry for SqlitePluginRegistry {
                 AND plugin.package_revision = ?5
              ON CONFLICT (catalog_id, plugin_id) DO UPDATE
              SET package_digest = excluded.package_digest, permissions = excluded.permissions,
-                 activation_epoch = excluded.activation_epoch",
+                 activation_epoch = excluded.activation_epoch, approved_at_ms = excluded.approved_at_ms",
         )
         .bind(&review.catalog_id)
         .bind(&review.plugin_id)

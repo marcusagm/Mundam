@@ -1,9 +1,14 @@
 use mundam_runtime_probe::{
     Outcome,
-    preview::{PreviewBudget, PreviewRead},
+    preview::{PreviewBudget, PreviewRead, with_state},
     supervised::{run, run_with_preview},
 };
-use std::{cell::Cell, future, io, path::Path, time::Duration};
+use std::{
+    future, io,
+    path::Path,
+    sync::atomic::{AtomicBool, Ordering},
+    time::Duration,
+};
 use tokio::sync::oneshot;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -28,10 +33,10 @@ async fn reads_two_ranges_from_the_scoped_preview() -> TestResult {
         PREVIEW.len() as u32,
         TEST_DEADLINE,
         future::pending(),
-        async |request: PreviewRead| {
+        |request: PreviewRead| {
             requests.push(request);
             let start = request.offset as usize;
-            Ok(PREVIEW[start..start + request.length as usize].to_vec())
+            future::ready(Ok(PREVIEW[start..start + request.length as usize].to_vec()))
         },
     )
     .await?;
@@ -88,7 +93,9 @@ async fn rejects_unknown_imports_or_invalid_memory_and_ranges_before_reading() -
             PREVIEW.len() as u32,
             TEST_DEADLINE,
             future::pending(),
-            async |_| -> io::Result<Vec<u8>> { panic!("invalid guest request reached the broker") },
+            |_| -> future::Ready<io::Result<Vec<u8>>> {
+                panic!("invalid guest request reached the broker")
+            },
         )
         .await?;
         assert_eq!(result, expected);
@@ -108,11 +115,12 @@ async fn rejects_failed_or_incomplete_broker_replies() -> TestResult {
             PREVIEW.len() as u32,
             TEST_DEADLINE,
             future::pending(),
-            async |_| {
-                if kind == io::ErrorKind::PermissionDenied {
-                    return Err(io::Error::from(kind));
-                }
-                Ok(vec![0; 3])
+            |_| {
+                future::ready(if kind == io::ErrorKind::PermissionDenied {
+                    Err(io::Error::from(kind))
+                } else {
+                    Ok(vec![0; 3])
+                })
             },
         )
         .await;
@@ -123,18 +131,17 @@ async fn rejects_failed_or_incomplete_broker_replies() -> TestResult {
 
 #[tokio::test]
 async fn cancellation_drops_a_pending_broker_read() -> TestResult {
-    struct PendingRead<'a>(&'a Cell<bool>);
+    struct PendingRead<'a>(&'a AtomicBool);
     impl Drop for PendingRead<'_> {
         fn drop(&mut self) {
-            self.0.set(true);
+            self.0.store(true, Ordering::Relaxed);
         }
     }
 
     let directory = tempfile::tempdir()?;
     let module = wat::parse_str(MODULE)?;
-    let dropped = Cell::new(false);
+    let dropped = AtomicBool::new(false);
     let (notify, started) = oneshot::channel();
-    let mut notify = Some(notify);
     let outcome = run_with_preview(
         helper_path(),
         directory.path(),
@@ -144,18 +151,20 @@ async fn cancellation_drops_a_pending_broker_read() -> TestResult {
         async {
             let _ = started.await;
         },
-        async |_| {
-            let _read = PendingRead(&dropped);
-            let _ = notify
-                .take()
-                .ok_or_else(|| io::Error::other("unexpected second read"))?
-                .send(());
-            future::pending().await
-        },
+        with_state((Some(notify), &dropped), |(notify, dropped), _| {
+            Box::pin(async move {
+                let _read = PendingRead(dropped);
+                let _ = notify
+                    .take()
+                    .ok_or_else(|| io::Error::other("unexpected second read"))?
+                    .send(());
+                future::pending().await
+            })
+        }),
     )
     .await?;
     assert_eq!(outcome, Outcome::Cancelled);
-    assert!(dropped.get());
+    assert!(dropped.load(Ordering::Relaxed));
     Ok(())
 }
 

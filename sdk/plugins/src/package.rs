@@ -200,7 +200,7 @@ pub fn validate_resources(
     if let (Some(worker), Some(bytes)) = (worker, module) {
         let header = match worker.abi {
             WorkerAbi::PreviewProbeV1 => CORE_WASM_HEADER,
-            WorkerAbi::WitPreviewCheckV1 => COMPONENT_HEADER,
+            WorkerAbi::WitPreviewCheckV1 | WorkerAbi::WitImageHistogramV1 => COMPONENT_HEADER,
         };
         if bytes.len() > MAX_WORKER_MODULE_BYTES || !bytes.starts_with(header) {
             return Err(PackageError::InvalidContent(ValidationError::new(

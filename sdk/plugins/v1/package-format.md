@@ -24,6 +24,10 @@ O SHA-256 do pacote completo identifica o arquivo exato que foi verificado. O fu
 
 O envelope v2 carrega um único payload Wasm associado ao campo `worker` do manifesto. A versão do manifesto continua sendo `1`. A declaração identifica o worker por um slug e uma ABI experimental. Use `preview-probe-v1` para um módulo Wasm core ou `wit-preview-check-v1` para um componente do world de conformidade `preview-check`. O manifesto deve declarar `selection.read` como obrigatória e `assetPreview.read` como obrigatória ou opcional.
 
+Um worker `wit-preview-check-v1` ou `wit-image-histogram-v1` pode declarar `worker.thumbnailPublished` em `optionalPermissions`. Quando o usuário concede também `assetPreview.read`, o Mundam pode executar esse worker em segundo plano para as novas miniaturas de imagem publicadas no catálogo aprovado. A concessão de segundo plano começa desmarcada. No estágio experimental, o consumidor está disponível no Windows x64 com o auxiliar LPAC fornecido pelo aplicativo. A entrada continua limitada a uma miniatura nativa por job.
+
+`wit-image-histogram-v1` usa o [world `image-histogram`](wit/image-histogram.wit). O ponto de entrada `calculate` devolve largura, altura e três listas de 256 contagens para as intensidades R, G e B. Cada lista soma exatamente `width × height`, com as dimensões entre 1 e 4096. A ABI assinada determina o resultado `image-histogram` de schema 1. O host escolhe o asset, a revisão da miniatura e a chave do resultado no catálogo.
+
 ```json
 {
     "worker": { "id": "read-preview", "abi": "preview-probe-v1" }

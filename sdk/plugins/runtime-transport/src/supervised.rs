@@ -1,15 +1,13 @@
 //! Runs the trusted probe executable with one request and bounded replies.
 
 use crate::{
-    COMPONENT_HEADER, MAX_MODULE_BYTES, Outcome, decode,
-    preview::{
-        COMPONENT_MODE, COMPONENT_RESULT, FINISHED, MODE, PreviewBudget, PreviewRead, READ, READ_OK,
-    },
+    MAX_MODULE_BYTES, Outcome, decode,
+    preview::{self, PreviewBroker, PreviewBudget, PreviewMode},
 };
 use std::{future::Future, io, path::Path, process::Stdio, time::Duration};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
-    process::{Child, ChildStdout, Command},
+    process::{Child, Command},
     time::{Instant, sleep_until},
 };
 
@@ -51,16 +49,16 @@ pub async fn run_with_preview(
     byte_count: u32,
     wall_time: Duration,
     cancel: impl Future<Output = ()>,
-    read: impl AsyncFnMut(PreviewRead) -> io::Result<Vec<u8>>,
+    broker: impl PreviewBroker,
 ) -> io::Result<Outcome> {
-    let budget = PreviewBudget::new(byte_count)?;
+    PreviewBudget::new(byte_count)?;
     supervise(
         executable,
         working_directory,
         module,
         wall_time,
         cancel,
-        async move |child| exchange_preview(child, module, byte_count, budget, read).await,
+        async move |child| exchange_preview(child, module, byte_count, broker).await,
     )
     .await
 }
@@ -141,91 +139,42 @@ async fn exchange(child: &mut Child, module: &[u8]) -> io::Result<Outcome> {
         .await?;
     input.write_all(module).await?;
     drop(input);
-    finish(child, &mut output, false).await
+    let mut reply = [0; 5];
+    output.read_exact(&mut reply).await?;
+    preview::ensure_eof(&mut output).await?;
+    await_exit(child).await?;
+    decode(reply, false)
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "invalid child outcome"))
 }
 
 async fn exchange_preview(
     child: &mut Child,
     module: &[u8],
     byte_count: u32,
-    mut budget: PreviewBudget,
-    mut read: impl AsyncFnMut(PreviewRead) -> io::Result<Vec<u8>>,
+    broker: impl PreviewBroker,
 ) -> io::Result<Outcome> {
-    let mut input = child
+    let input = child
         .stdin
         .take()
         .ok_or_else(|| io::Error::other("missing request pipe"))?;
-    let mut output = child
+    let output = child
         .stdout
         .take()
         .ok_or_else(|| io::Error::other("missing reply pipe"))?;
-    let component = module.starts_with(COMPONENT_HEADER);
-    input
-        .write_all(if component { &COMPONENT_MODE } else { &MODE })
-        .await?;
-    input
-        .write_all(&(module.len() as u32).to_le_bytes())
-        .await?;
-    input.write_all(&byte_count.to_le_bytes()).await?;
-    input.write_all(module).await?;
-    loop {
-        let tag = output.read_u8().await?;
-        match tag {
-            FINISHED => {
-                drop(input);
-                return finish(child, &mut output, component).await;
-            }
-            COMPONENT_RESULT if component => {
-                drop(input);
-                let mut signature = [0; 8];
-                output.read_exact(&mut signature).await?;
-                await_exit(child, &mut output).await?;
-                return Ok(Outcome::ComponentCompleted(signature));
-            }
-            READ => {
-                let mut frame = [0; 8];
-                output.read_exact(&mut frame).await?;
-                let request = PreviewRead::from_frame(frame);
-                budget.reserve(request)?;
-                let bytes = read(request).await?;
-                if bytes.len() != request.length as usize {
-                    return Err(io::Error::new(
-                        io::ErrorKind::InvalidData,
-                        "incorrect preview reply length",
-                    ));
-                }
-                input.write_all(&[READ_OK]).await?;
-                input.write_all(&bytes).await?;
-            }
-            _ => {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    "unknown helper message",
-                ));
-            }
-        }
-    }
+    let outcome = preview::exchange(
+        input,
+        output,
+        module,
+        byte_count,
+        PreviewMode::for_module(module),
+        broker,
+    )
+    .await?;
+    await_exit(child).await?;
+    Ok(outcome)
 }
 
-async fn finish(
-    child: &mut Child,
-    output: &mut ChildStdout,
-    component: bool,
-) -> io::Result<Outcome> {
-    let mut reply = [0; 5];
-    output.read_exact(&mut reply).await?;
-    await_exit(child, output).await?;
-    decode(reply, component)
-        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "invalid child outcome"))
-}
-
-async fn await_exit(child: &mut Child, output: &mut ChildStdout) -> io::Result<()> {
-    if output.read(&mut [0]).await? != 0 {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "unexpected child output",
-        ));
-    }
+async fn await_exit(child: &mut Child) -> io::Result<()> {
     if !child.wait().await?.success() {
         return Err(io::Error::other("probe process failed"));
     }

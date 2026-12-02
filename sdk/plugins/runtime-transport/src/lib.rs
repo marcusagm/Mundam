@@ -1,9 +1,12 @@
 //! Engine-independent process supervision and pipe protocol for the runtime proof.
 
+pub mod histogram;
 #[cfg(windows)]
 pub mod job;
 pub mod preview;
 pub mod supervised;
+#[cfg(windows)]
+pub mod windows;
 
 /// Byte cap checked at both ends of the probe's anonymous pipe.
 pub const MAX_MODULE_BYTES: usize = 256 * 1024;
@@ -19,11 +22,12 @@ pub enum PreviewRejection {
     BudgetExhausted,
 }
 
-/// The child emits a fixed-size response. Timeouts and cancellation are host outcomes.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// Terminal protocol outcomes, with bounded payloads for typed component results.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Outcome {
     Completed(i32),
     ComponentCompleted([u8; 8]),
+    HistogramCompleted(Box<histogram::RgbHistogram>),
     PreviewRejected(PreviewRejection),
     InvalidModule,
     ImportsDenied,
@@ -46,7 +50,10 @@ pub fn encode(outcome: Outcome) -> Option<[u8; 5]> {
         Outcome::PreviewRejected(PreviewRejection::Unavailable) => (6, 0),
         Outcome::PreviewRejected(PreviewRejection::InvalidRange) => (7, 0),
         Outcome::PreviewRejected(PreviewRejection::BudgetExhausted) => (8, 0),
-        Outcome::ComponentCompleted(_) | Outcome::TimedOut | Outcome::Cancelled => return None,
+        Outcome::ComponentCompleted(_)
+        | Outcome::HistogramCompleted(_)
+        | Outcome::TimedOut
+        | Outcome::Cancelled => return None,
     };
     let mut response = [0; 5];
     response[0] = status;

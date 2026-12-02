@@ -33,6 +33,7 @@ const review: PluginPackageReview = {
 function renderPanel(overrides: Partial<PluginSettingsClient> = {}) {
     const client: PluginSettingsClient = {
         load: vi.fn().mockResolvedValue({ publishers: [], installed: [], safeMode: false }),
+        workerActivity: vi.fn().mockResolvedValue({ runtime: 'available', workers: [] }),
         exportAnnotations: vi.fn().mockResolvedValue(null),
         storedData: { list: vi.fn(), review: vi.fn(), purge: vi.fn() },
         choose: vi.fn().mockResolvedValue(null),
@@ -52,6 +53,37 @@ function renderPanel(overrides: Partial<PluginSettingsClient> = {}) {
 }
 
 afterEach(cleanup);
+
+it('refreshes worker activity and translates safe diagnostic categories', async () => {
+    const workerActivity = vi
+        .fn()
+        .mockRejectedValueOnce(new Error('private path'))
+        .mockResolvedValue({
+            runtime: 'safe_mode',
+            workers: [
+                {
+                    pluginId: review.pluginId,
+                    workerId: 'histogram',
+                    queued: 1,
+                    running: 0,
+                    retrying: 2,
+                    completed: 3,
+                    failed: 4,
+                    obsolete: 5,
+                    lastIssue: 'resource_limit'
+                }
+            ]
+        });
+    renderPanel({ workerActivity });
+    await screen.findByText('Could not load worker activity. Refresh to try again.');
+    expect(screen.queryByText('private path')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh worker activity' }));
+    expect(await screen.findByText('Worker execution is paused in safe mode.')).toBeTruthy();
+    const workers = screen.getByRole('list', { name: 'Plugin workers' });
+    expect(within(workers).getByText('The worker exceeded its processing limits.')).toBeTruthy();
+    expect(within(workers).getByText('Waiting to retry').nextElementSibling?.textContent).toBe('2');
+    expect(within(workers).getByText('Failed').nextElementSibling?.textContent).toBe('4');
+});
 
 it('keeps annotation export accessible when the plugin registry cannot load', async () => {
     const client = renderPanel({ load: vi.fn().mockRejectedValue(new Error('Unavailable')) });
@@ -174,7 +206,11 @@ it('requires approval before enabling and only submits selected optional permiss
             name: review.name,
             version: review.version,
             requiredPermissions: ['selection.read'],
-            optionalPermissions: ['assetPreview.read', 'assetData.own.write'],
+            optionalPermissions: [
+                'assetPreview.read',
+                'worker.thumbnailPublished',
+                'assetData.own.write'
+            ],
             experimentalWorkerId: 'read-preview'
         }),
         enable: vi.fn(async () => {
@@ -192,6 +228,10 @@ it('requires approval before enabling and only submits selected optional permiss
         name: 'Read the generated preview of the selected image'
     });
     expect(optional.getAttribute('aria-checked')).toBe('false');
+    const background = screen.getByRole('checkbox', {
+        name: /Run in the background on newly generated image thumbnails/
+    });
+    expect(background.getAttribute('aria-checked')).toBe('false');
     await waitFor(() => expect(approve.disabled).toBe(false));
     fireEvent.click(optional);
     fireEvent.click(approve);

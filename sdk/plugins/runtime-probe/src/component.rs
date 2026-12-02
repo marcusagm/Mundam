@@ -1,8 +1,8 @@
-//! Runs the WIT conformance world inside the supervised helper.
+//! Runs the supported image-preview worlds inside the supervised helper.
 
 use crate::{
     Outcome, PreviewRejection,
-    preview::{PreviewBudget, PreviewRead},
+    preview::{PreviewBudget, PreviewMode, PreviewRead},
 };
 use std::io;
 use wasmtime::{
@@ -22,6 +22,16 @@ bindgen!({
 });
 
 use mundam::worker::image_preview::{Host, HostPreview};
+use mundam_runtime_transport::histogram::RgbHistogram;
+
+mod histogram {
+    wasmtime::component::bindgen!({
+        path: "../v1/wit",
+        world: "image-histogram",
+        with: { "mundam:worker/image-preview": super::mundam::worker::image_preview },
+        imports: { default: trappable },
+    });
+}
 
 pub struct PreviewToken;
 
@@ -84,6 +94,7 @@ impl HostPreview for HostState {
 pub(crate) fn execute(
     module: &[u8],
     byte_count: u32,
+    mode: PreviewMode,
     budget: PreviewBudget,
     read: impl FnMut(PreviewRead) -> io::Result<Vec<u8>> + Send + 'static,
 ) -> Outcome {
@@ -112,9 +123,6 @@ pub(crate) fn execute(
     let Ok(pre) = linker.instantiate_pre(&component) else {
         return Outcome::ImportsDenied;
     };
-    let Ok(pre) = PreviewCheckPre::new(pre) else {
-        return Outcome::InvalidModule;
-    };
     let limits = StoreLimitsBuilder::new()
         .instances(16)
         .memories(4)
@@ -139,6 +147,42 @@ pub(crate) fn execute(
     if store.set_fuel(FUEL).is_err() {
         return Outcome::GuestTrap;
     }
+    if mode == PreviewMode::Histogram {
+        let Ok(pre) = histogram::ImageHistogramPre::new(pre) else {
+            return Outcome::InvalidModule;
+        };
+        let instance = match pre.instantiate(&mut store) {
+            Ok(instance) => instance,
+            Err(error) => return trap_outcome(&error),
+        };
+        store.data_mut().active = true;
+        return match instance.call_calculate(&mut store) {
+            Ok(Ok(result)) => {
+                let (Ok(red), Ok(green), Ok(blue)) = (
+                    result.red.try_into(),
+                    result.green.try_into(),
+                    result.blue.try_into(),
+                ) else {
+                    return Outcome::InvalidModule;
+                };
+                let histogram = RgbHistogram {
+                    width: result.width,
+                    height: result.height,
+                    channels: [red, green, blue],
+                };
+                if histogram.is_valid() {
+                    Outcome::HistogramCompleted(Box::new(histogram))
+                } else {
+                    Outcome::InvalidModule
+                }
+            }
+            Ok(Err(error)) => rejection(error),
+            Err(error) => trap_outcome(&error),
+        };
+    }
+    let Ok(pre) = PreviewCheckPre::new(pre) else {
+        return Outcome::InvalidModule;
+    };
     let instance = match pre.instantiate(&mut store) {
         Ok(instance) => instance,
         Err(error) => return trap_outcome(&error),
@@ -148,13 +192,17 @@ pub(crate) fn execute(
         Ok(Ok(bytes)) => {
             <[u8; 8]>::try_from(bytes).map_or(Outcome::InvalidModule, Outcome::ComponentCompleted)
         }
-        Ok(Err(error)) => Outcome::PreviewRejected(match error {
-            PreviewError::Unavailable => PreviewRejection::Unavailable,
-            PreviewError::InvalidRange => PreviewRejection::InvalidRange,
-            PreviewError::BudgetExhausted => PreviewRejection::BudgetExhausted,
-        }),
+        Ok(Err(error)) => rejection(error),
         Err(error) => trap_outcome(&error),
     }
+}
+
+fn rejection(error: PreviewError) -> Outcome {
+    Outcome::PreviewRejected(match error {
+        PreviewError::Unavailable => PreviewRejection::Unavailable,
+        PreviewError::InvalidRange => PreviewRejection::InvalidRange,
+        PreviewError::BudgetExhausted => PreviewRejection::BudgetExhausted,
+    })
 }
 
 fn trap_outcome(error: &wasmtime::Error) -> Outcome {

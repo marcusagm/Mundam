@@ -162,6 +162,8 @@ pub(super) fn verify_boundary() -> TestResult {
         [0, 42, 0, 0, 0]
     );
     eprintln!("Wasm helper executed through the same LPAC launcher");
+    #[cfg(feature = "component-proof")]
+    super::mediated::verify(&guest_helper)?;
     profile.clean()?;
     scope.close()?;
     Ok(())

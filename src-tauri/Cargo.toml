@@ -15,6 +15,9 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
 
+[target.'cfg(windows)'.build-dependencies]
+sha2 = "0.10"
+
 [dependencies]
 mundam-plugin-sdk = { path = "../sdk/plugins" }
 url = "2"
@@ -99,6 +102,8 @@ log = "0.4.33"
 dirs = "6"
 
 [target.'cfg(windows)'.dependencies]
+mundam-runtime-transport = { path = "../sdk/plugins/runtime-transport" }
+sha2 = "0.10"
 arboard = { version = "3.6.1", default-features = false }
 rcgen = { version = "=0.13.2", default-features = false, features = ["ring"] }
 tempfile = "3.10"

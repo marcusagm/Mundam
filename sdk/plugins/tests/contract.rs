@@ -34,6 +34,24 @@ fn preview_access_requires_mandatory_selection_access() -> Result<(), Box<dyn Er
 }
 
 #[test]
+fn thumbnail_trigger_requires_optional_consent_and_wit_abi() -> Result<(), Box<dyn Error>> {
+    let mut declaration: Value = serde_json::from_slice(UNIVERSAL)?;
+    declaration["optionalPermissions"] = json!(["assetPreview.read", "worker.thumbnailPublished"]);
+    assert!(parse_manifest(&serde_json::to_vec(&declaration)?).is_err());
+    declaration["worker"] = json!({"id": "review", "abi": "preview-probe-v1"});
+    assert!(parse_manifest(&serde_json::to_vec(&declaration)?).is_err());
+    declaration["worker"]["abi"] = json!("wit-preview-check-v1");
+    parse_manifest(&serde_json::to_vec(&declaration)?)?;
+    declaration["optionalPermissions"] = json!(["assetPreview.read"]);
+    declaration["permissions"]
+        .as_array_mut()
+        .ok_or("permissions array")?
+        .push(json!("worker.thumbnailPublished"));
+    assert!(parse_manifest(&serde_json::to_vec(&declaration)?).is_err());
+    Ok(())
+}
+
+#[test]
 fn screens_can_be_declared_without_asset_permissions() -> Result<(), Box<dyn Error>> {
     let mut declaration: Value = serde_json::from_slice(UNIVERSAL)?;
     declaration["permissions"] = json!([]);

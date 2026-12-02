@@ -55,11 +55,18 @@ impl DesktopPluginAdmin {
         }
     }
 
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    pub(crate) fn safe_mode(&self) -> bool {
+        self.safe_mode
+    }
+
     pub(crate) async fn service(&self, profile: &Path) -> AppResult<&PluginService> {
+        let path = profile.join("plugins.sqlite");
+        let safe_mode = self.safe_mode;
         self.service
-            .get_or_try_init(|| async {
-                let registry = SqlitePluginRegistry::open(&profile.join("plugins.sqlite")).await?;
-                Ok(PluginService::new(Arc::new(registry)).with_safe_mode(self.safe_mode))
+            .get_or_try_init(move || async move {
+                let registry = SqlitePluginRegistry::open(&path).await?;
+                Ok(PluginService::new(Arc::new(registry)).with_safe_mode(safe_mode))
             })
             .await
     }

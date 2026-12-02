@@ -22,3 +22,16 @@ Após gerar o componente, é possível executar os testes do auxiliar independen
 ```text
 cargo test --locked --manifest-path sdk/plugins/runtime-probe/Cargo.toml --features component-proof --test component -- --include-ignored --test-threads=1
 ```
+
+## Prova da saída de histograma
+
+O mesmo projeto pode gerar um componente `wit-image-histogram-v1` com contagens determinísticas. O guest consulta os marcadores do preview e devolve três séries RGB para exercitar o formato e a persistência. A decodificação dos pixels e a apresentação no Inspector pertencem ao plugin de referência.
+
+Com as dependências JavaScript instaladas, execute na pasta do exemplo.
+
+```text
+cargo build --locked --release --target wasm32-unknown-unknown --features histogram-fixture --target-dir target/histogram-fixture
+node --test histogram.test.mjs
+```
+
+O ensaio grava `image-histogram.component.wasm` junto ao módulo compilado dentro de `target/histogram-fixture/wasm32-unknown-unknown/release/`.

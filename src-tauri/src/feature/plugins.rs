@@ -14,10 +14,13 @@ use mundam_plugin_sdk::{
 use std::{collections::HashSet, sync::Arc};
 
 mod asset_data;
+#[cfg(windows)]
+pub mod bundled_worker;
 pub mod export;
 mod inspector;
 mod package_changes;
 pub mod preview_access;
+mod thumbnail_trigger;
 
 /// Application entry point for a local desktop adapter or an independent host.
 pub struct PluginService {

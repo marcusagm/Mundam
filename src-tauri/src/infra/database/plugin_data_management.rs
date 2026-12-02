@@ -123,10 +123,21 @@ pub(super) async fn purge(
     for statement in [
         "DELETE FROM plugin_asset_data WHERE plugin_id = ? AND publisher_fingerprint = ?",
         "DELETE FROM folder_recovery_plugin_asset_data WHERE plugin_id = ? AND publisher_fingerprint = ?",
+        "DELETE FROM plugin_worker_jobs WHERE plugin_id = ? AND lower(hex(publisher_fingerprint)) = ?",
         "DELETE FROM plugin_derived_results WHERE plugin_id = ? AND lower(hex(publisher_fingerprint)) = ?",
     ] {
         sqlx::query(statement).bind(&owner.plugin_id).bind(&owner.publisher_fingerprint)
             .execute(&mut *connection).await?;
     }
+    sqlx::query(
+        "INSERT INTO plugin_thumbnail_purge_cutoffs (plugin_id, publisher_fingerprint, purged_at_ms)
+         VALUES (?, ?, ?) ON CONFLICT (plugin_id, publisher_fingerprint) DO UPDATE
+         SET purged_at_ms = MAX(purged_at_ms, excluded.purged_at_ms)",
+    )
+    .bind(&owner.plugin_id)
+    .bind(&owner.publisher_fingerprint)
+    .bind(chrono::Utc::now().timestamp_millis())
+    .execute(connection)
+    .await?;
     Ok(true)
 }

@@ -39,6 +39,14 @@ pub struct PluginWorker {
 pub enum WorkerAbi {
     PreviewProbeV1,
     WitPreviewCheckV1,
+    WitImageHistogramV1,
+}
+
+impl WorkerAbi {
+    /// Identifies brokered WIT workers eligible for durable thumbnail jobs.
+    pub fn is_wit_preview(self) -> bool {
+        matches!(self, Self::WitPreviewCheckV1 | Self::WitImageHistogramV1)
+    }
 }
 
 /// A pair of constraints that must both match the same executor.
@@ -83,6 +91,8 @@ pub enum Permission {
     SelectionRead,
     #[serde(rename = "assetPreview.read")]
     AssetPreviewRead,
+    #[serde(rename = "worker.thumbnailPublished")]
+    ThumbnailPublishedWorker,
     #[serde(rename = "assetData.own.read")]
     OwnDataRead,
     #[serde(rename = "assetData.own.write")]

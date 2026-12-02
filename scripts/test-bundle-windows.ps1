@@ -54,6 +54,7 @@ $resourceNames = @(
     'resources/assimp/windows-x64/assimp.exe',
     'resources/assimp/windows-x64/assimp-vc143-mt.dll',
     'resources/pdfium/pdfium.dll',
+    'resources/plugin-runtime/windows-x64/mundam-worker.exe',
     'resources/soundfonts/TimGM6mb.sf2'
 )
 $resourceSnapshot = @(foreach ($relativePath in $resourceNames) {

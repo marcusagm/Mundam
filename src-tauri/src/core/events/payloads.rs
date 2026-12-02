@@ -162,6 +162,8 @@ pub enum DomainEvent {
         asset_id: String,
         path: String,
         format: String,
+        /// Publication time for a native processing lease, when the source digest is available.
+        published_at_ms: Option<i64>,
     },
     /// System health alert, used to notify the UI about critical dependency failures.
     SystemHealthIssue {

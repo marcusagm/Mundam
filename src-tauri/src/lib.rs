@@ -80,6 +80,12 @@ pub fn run() {
             let app_handle = app.handle();
 
             let resource_dir = app_handle.path().resource_dir()?;
+            #[cfg(windows)]
+            app_handle.manage(
+                crate::feature::plugins::bundled_worker::BundledPluginWorker::new(
+                    resource_dir.clone(),
+                ),
+            );
             std::env::set_var("MUNDAM_RESOURCE_DIR", resource_dir);
 
             crate::bootstrap::system::init_lifecycle(app_handle);
@@ -175,6 +181,7 @@ pub fn run() {
             delivery::tauri::commands::library::get_import_preference,
             delivery::tauri::commands::library::set_import_preference,
             delivery::tauri::commands::plugins::list_plugin_settings,
+            delivery::tauri::commands::plugins::get_plugin_worker_activity,
             delivery::tauri::commands::plugins::export_plugin_annotations,
             delivery::tauri::commands::plugins::list_stored_plugin_data,
             delivery::tauri::commands::plugins::review_stored_plugin_data,

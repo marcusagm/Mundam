@@ -1,11 +1,16 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "identifier": "com.marcusmaia.mundam",
+  "build": {
+    "beforeDevCommand": "node scripts/stage-windows-plugin-runtime.cjs && npm run dev",
+    "beforeBuildCommand": "node scripts/stage-windows-plugin-runtime.cjs && npm run build"
+  },
   "bundle": {
     "resources": {
       "resources/ffmpeg/windows-x64/": "resources/ffmpeg/windows-x64/",
       "resources/assimp/windows-x64/": "resources/assimp/windows-x64/",
-      "resources/pdfium/pdfium.dll": "resources/pdfium/pdfium.dll"
+      "resources/pdfium/pdfium.dll": "resources/pdfium/pdfium.dll",
+      "resources/plugin-runtime/windows-x64/": "resources/plugin-runtime/windows-x64/"
     }
   }
 }

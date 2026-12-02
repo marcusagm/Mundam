@@ -10,6 +10,7 @@ use crate::{
                 PluginInspectorFieldState, PluginSectionTarget,
             },
             data_management::{StoredPluginData, StoredPluginDataReview, StoredPluginOwner},
+            jobs::{PluginJobStore, PluginWorkerActivity, PluginWorkerRuntime},
             presentation::PluginPresentation,
             InstalledPlugin, PluginPackageChange, PluginReplacementKind,
         },
@@ -32,7 +33,7 @@ use serde::Serialize;
 use std::sync::Arc;
 use tauri::{
     ipc::{CommandArg, CommandItem, InvokeError},
-    AppHandle, Runtime, State, WebviewWindow,
+    AppHandle, Manager, Runtime, State, WebviewWindow,
 };
 use tauri_plugin_dialog::DialogExt;
 use uuid::Uuid;
@@ -60,6 +61,12 @@ pub(crate) struct PluginSettings {
     safe_mode: bool,
     publishers: Vec<PublisherDetails>,
     installed: Vec<InstalledDetails>,
+}
+
+#[derive(Serialize)]
+pub(crate) struct PluginWorkerActivitySnapshot {
+    runtime: PluginWorkerRuntime,
+    workers: Vec<PluginWorkerActivity>,
 }
 
 #[derive(Serialize)]
@@ -170,6 +177,32 @@ async fn active_catalog(database: &DbManager) -> AppResult<String> {
         .preference()
         .await?
         .catalog_id)
+}
+
+/// Reads redacted worker counters for the catalog's current approvals.
+/// # Errors
+/// Propagates availability, registry and catalog read failures.
+#[tauri::command]
+pub(crate) async fn get_plugin_worker_activity<R: Runtime>(
+    _ipc: PluginSettingsRequest,
+    app: AppHandle<R>,
+    admin: State<'_, DesktopPluginAdmin>,
+    directories: State<'_, AppDirectories>,
+    database: State<'_, Arc<DbManager>>,
+    jobs: State<'_, Arc<dyn PluginJobStore>>,
+) -> AppResult<PluginWorkerActivitySnapshot> {
+    let service = admin.service(&directories.app_data).await?;
+    let runtime = if service.safe_mode() {
+        PluginWorkerRuntime::SafeMode
+    } else {
+        app.try_state::<PluginWorkerRuntime>()
+            .map_or(PluginWorkerRuntime::Unavailable, |runtime| *runtime.inner())
+    };
+    let catalog = active_catalog(&database).await?;
+    let workers = service
+        .worker_activity(jobs.inner().as_ref(), &catalog)
+        .await?;
+    Ok(PluginWorkerActivitySnapshot { runtime, workers })
 }
 
 /// Lists all plugin identities with retained data in the active catalog.

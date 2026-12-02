@@ -4,12 +4,14 @@ use crate::core::AppResult;
 use async_trait::async_trait;
 
 /// Identity captured when the host verifies a package and its preview consent.
+#[derive(Clone, PartialEq, Eq)]
 pub struct PluginPreviewApproval {
     pub catalog_id: String,
     pub plugin_id: String,
     pub publisher_fingerprint: [u8; 32],
     pub package_digest: [u8; 32],
     pub activation_epoch: String,
+    pub background: bool,
 }
 
 /// Keeps preview consent stable during a short catalog operation.

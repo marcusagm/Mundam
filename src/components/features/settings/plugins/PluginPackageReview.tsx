@@ -9,6 +9,8 @@ import { Button } from '../../../ui/Button';
 export const permissionLabels: Record<PluginPermission, string> = {
     'selection.read': 'Read the current asset selection',
     'assetPreview.read': 'Read the generated preview of the selected image',
+    'worker.thumbnailPublished':
+        'Run in the background on newly generated image thumbnails in this catalog (also requires preview access)',
     'assetData.own.read': 'Read its own fields on the selected asset',
     'assetData.own.write': 'Save its own fields on the selected asset'
 };

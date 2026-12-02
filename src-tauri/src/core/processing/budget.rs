@@ -18,11 +18,17 @@ pub struct ProcessingCapacity {
     pub thumbnail_limit: usize,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum OperationClass {
+    Native(WorkerKind),
+    Plugin,
+}
+
 struct BudgetState {
     limit: usize,
     thumbnails: usize,
-    active: BTreeMap<WorkerKind, usize>,
-    waiting: BTreeMap<u64, WorkerKind>,
+    active: BTreeMap<OperationClass, usize>,
+    waiting: BTreeMap<u64, OperationClass>,
     next: u64,
 }
 
@@ -97,6 +103,23 @@ impl ProcessingBudget {
         worker: WorkerKind,
         token: &CancellationToken,
     ) -> Option<ResourcePermit> {
+        self.acquire_operation(OperationClass::Native(worker), token)
+            .await
+    }
+
+    /// Shares capacity with native processing and limits plugins to one active operation.
+    pub async fn acquire_plugin(
+        self: &Arc<Self>,
+        token: &CancellationToken,
+    ) -> Option<ResourcePermit> {
+        self.acquire_operation(OperationClass::Plugin, token).await
+    }
+
+    async fn acquire_operation(
+        self: &Arc<Self>,
+        worker: OperationClass,
+        token: &CancellationToken,
+    ) -> Option<ResourcePermit> {
         let request = {
             let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
             state.next += 1;
@@ -127,7 +150,7 @@ impl ProcessingBudget {
         }
     }
 
-    fn try_acquire(&self, request: u64, worker: WorkerKind) -> bool {
+    fn try_acquire(&self, request: u64, worker: OperationClass) -> bool {
         let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
         if state.active.values().sum::<usize>() >= state.limit {
             return false;
@@ -136,7 +159,7 @@ impl ProcessingBudget {
             .waiting
             .iter()
             .find(|(_, candidate)| {
-                let limit = if **candidate == WorkerKind::Thumbnails {
+                let limit = if **candidate == OperationClass::Native(WorkerKind::Thumbnails) {
                     state.thumbnails
                 } else {
                     1
@@ -174,7 +197,7 @@ impl Drop for WaitingRequest {
 /// Releases CPU/I/O operation capacity after its current result has drained.
 pub struct ResourcePermit {
     budget: Arc<ProcessingBudget>,
-    worker: WorkerKind,
+    worker: OperationClass,
 }
 impl Drop for ResourcePermit {
     fn drop(&mut self) {

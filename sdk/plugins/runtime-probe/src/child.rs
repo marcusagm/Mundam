@@ -3,7 +3,8 @@
 use crate::{
     MAX_MODULE_BYTES, Outcome, encode, evaluate, interpreter,
     preview::{
-        COMPONENT_MODE, COMPONENT_RESULT, FINISHED, MODE, PreviewBudget, PreviewRead, READ, READ_OK,
+        COMPONENT_RESULT, FINISHED, HISTOGRAM_RESULT, PreviewBudget, PreviewMode, PreviewRead,
+        READ, READ_OK,
     },
 };
 use std::{
@@ -21,8 +22,8 @@ pub fn serve(
 ) -> io::Result<()> {
     let mut header = [0; 4];
     input.read_exact(&mut header)?;
-    let component = header == COMPONENT_MODE;
-    let mediated = component || header == MODE;
+    let mode = PreviewMode::from_header(header);
+    let mediated = mode.is_some();
     let (module_length, preview) = if mediated {
         input.read_exact(&mut header)?;
         let module_length = u32::from_le_bytes(header);
@@ -52,8 +53,8 @@ pub fn serve(
                 .map_err(|_| io::Error::other("reply pipe lock poisoned"))?;
             read_preview(&mut input, &mut *output, request)
         };
-        if component {
-            execute_component(&module, byte_count, budget, read)
+        if let Some(mode @ (PreviewMode::Signature | PreviewMode::Histogram)) = mode {
+            execute_component(&module, byte_count, mode, budget, read)
         } else {
             interpreter::execute(
                 &module,
@@ -75,15 +76,23 @@ pub fn serve(
     let mut output = output
         .lock()
         .map_err(|_| io::Error::other("reply pipe lock poisoned"))?;
-    if let Outcome::ComponentCompleted(signature) = outcome {
-        output.write_all(&[COMPONENT_RESULT])?;
-        output.write_all(&signature)?;
-    } else {
-        if mediated {
-            output.write_all(&[FINISHED])?;
+    match outcome {
+        Outcome::ComponentCompleted(signature) => {
+            output.write_all(&[COMPONENT_RESULT])?;
+            output.write_all(&signature)?;
         }
-        let response = encode(outcome).ok_or_else(|| io::Error::other("invalid child outcome"))?;
-        output.write_all(&response)?;
+        Outcome::HistogramCompleted(histogram) => {
+            output.write_all(&[HISTOGRAM_RESULT])?;
+            output.write_all(&histogram.to_frame())?;
+        }
+        other => {
+            if mediated {
+                output.write_all(&[FINISHED])?;
+            }
+            let response =
+                encode(other).ok_or_else(|| io::Error::other("invalid child outcome"))?;
+            output.write_all(&response)?;
+        }
     }
     output.flush()
 }
@@ -92,16 +101,18 @@ pub fn serve(
 fn execute_component(
     module: &[u8],
     byte_count: u32,
+    mode: PreviewMode,
     budget: PreviewBudget,
     read: impl FnMut(PreviewRead) -> io::Result<Vec<u8>> + Send + 'static,
 ) -> Outcome {
-    crate::component::execute(module, byte_count, budget, read)
+    crate::component::execute(module, byte_count, mode, budget, read)
 }
 
 #[cfg(not(feature = "component-proof"))]
 fn execute_component(
     _: &[u8],
     _: u32,
+    _: PreviewMode,
     _: PreviewBudget,
     _: impl FnMut(PreviewRead) -> io::Result<Vec<u8>>,
 ) -> Outcome {

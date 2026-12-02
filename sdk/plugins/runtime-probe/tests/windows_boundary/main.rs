@@ -6,6 +6,8 @@ mod fixture;
 mod identity;
 #[cfg(windows)]
 mod launch;
+#[cfg(all(windows, feature = "component-proof"))]
+mod mediated;
 
 #[cfg(not(windows))]
 fn main() {

@@ -8,6 +8,9 @@ publish = false
 [lib]
 crate-type = ["cdylib"]
 
+[features]
+histogram-fixture = []
+
 [dependencies]
 wit-bindgen = "=0.51.0"
 

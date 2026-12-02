@@ -36,6 +36,7 @@ it('opens the folder settings from the settings sidebar', async () => {
             importPreferences={{ load, save: vi.fn() }}
             plugins={{
                 load: vi.fn(),
+                workerActivity: vi.fn(),
                 exportAnnotations: vi.fn(),
                 storedData: { list: vi.fn(), review: vi.fn(), purge: vi.fn() },
                 trust: vi.fn(),

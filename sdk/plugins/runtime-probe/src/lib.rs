@@ -1,6 +1,8 @@
 //! Standalone feasibility probe for a supervised WebAssembly process.
 
 pub mod child;
+#[cfg(windows)]
+pub use mundam_runtime_transport::windows;
 #[cfg(feature = "component-proof")]
 mod component;
 mod interpreter;

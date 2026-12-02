@@ -2,6 +2,8 @@
 
 pub mod colors;
 pub mod duplicates;
+#[cfg(all(windows, target_arch = "x86_64"))]
+pub mod plugins;
 pub mod thumbnails;
 pub mod tools;
 pub mod trash;

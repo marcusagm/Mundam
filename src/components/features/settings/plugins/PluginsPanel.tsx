@@ -13,6 +13,7 @@ import { PluginActivationConsent } from './PluginActivationConsent';
 import { PluginDataSection } from './PluginDataSection';
 import { InstalledPluginList } from './InstalledPluginList';
 import { PluginPublisherSection } from './PluginPublisherSection';
+import { PluginWorkerActivitySection } from './PluginWorkerActivitySection';
 import './plugins-panel.css';
 
 /** Reviews and installs locally signed packages through an injectable settings client. */
@@ -290,6 +291,10 @@ export const PluginsPanel: Component<{ client: PluginSettingsClient }> = propert
                         <Show when={status()}>
                             <p role="status">{status()}</p>
                         </Show>
+                        <PluginWorkerActivitySection
+                            settings={current()}
+                            load={() => properties.client.workerActivity()}
+                        />
                     </>
                 )}
             </Show>

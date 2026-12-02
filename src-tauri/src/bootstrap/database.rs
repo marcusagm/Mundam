@@ -126,6 +126,16 @@ pub async fn init(app: &AppHandle) -> crate::core::error::AppResult<()> {
     let plugin_data_ledger: Arc<dyn crate::core::plugins::asset_data::PluginAssetDataLedger> =
         asset_ledger_impl.clone();
     app.manage(plugin_data_ledger);
+    let plugin_jobs: Arc<dyn crate::core::plugins::jobs::PluginJobStore> = Arc::new(
+        crate::infra::database::plugin_jobs::SqlitePluginJobStore(db_manager.pool().clone()),
+    );
+    app.manage(plugin_jobs);
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    {
+        let preview_ledger: Arc<dyn crate::core::plugins::derived_data::PluginDerivedDataLedger> =
+            asset_ledger_impl.clone();
+        app.manage(preview_ledger);
+    }
     let asset_ledger: Arc<dyn crate::core::ledger::port::TransactionalAssetLedger> =
         asset_ledger_impl;
     app.manage(asset_ledger.clone());

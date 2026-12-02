@@ -62,10 +62,24 @@ pub(crate) async fn commit(
                     &path,
                 )
                 .await?;
+                let published_at_ms = chrono::Utc::now().timestamp_millis();
+                if asset.family.eq_ignore_ascii_case("IMAGE") {
+                    sqlx::query(
+                        "INSERT INTO plugin_thumbnail_publications (asset_id, file_name, published_at_ms)
+                         VALUES (?, ?, ?) ON CONFLICT (asset_id) DO UPDATE
+                         SET file_name = excluded.file_name, published_at_ms = excluded.published_at_ms",
+                    )
+                    .bind(&ticket.asset_id)
+                    .bind(&path)
+                    .bind(published_at_ms)
+                    .execute(&mut **transaction)
+                    .await?;
+                }
                 events.push(DomainEvent::ThumbnailGenerated {
                     asset_id: ticket.asset_id.clone(),
                     path,
                     format: asset.format_type,
+                    published_at_ms: Some(published_at_ms),
                 });
                 ProcessingOutcome::Completed
             } else {

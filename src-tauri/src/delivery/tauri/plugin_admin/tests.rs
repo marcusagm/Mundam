@@ -154,6 +154,9 @@ fn plugin_annotation_export_ipc_requires_an_authorized_path_and_main_window() ->
 
 #[test]
 fn settings_ipc_uses_the_managed_profile_for_trust_and_revocation() -> TestResult {
+    use crate::{
+        core::plugins::jobs::PluginJobStore, infra::database::plugin_jobs::SqlitePluginJobStore,
+    };
     let profile = tempfile::tempdir()?;
     let path = profile.path();
     let database = tauri::async_runtime::block_on(DbManager::new(&path.join("catalog.sqlite")))?;
@@ -172,10 +175,12 @@ fn settings_ipc_uses_the_managed_profile_for_trust_and_revocation() -> TestResul
             path.into(),
             Arc::new(crate::core::path_guard::LedgerPathGuard::new()),
         ));
+    let jobs: Arc<dyn PluginJobStore> = Arc::new(SqlitePluginJobStore(database.pool().clone()));
     let app = tauri::test::mock_builder()
         .manage(Arc::new(IpcAdmission::default()))
         .manage(DesktopPluginAdmin::default())
         .manage(Arc::new(database))
+        .manage(jobs)
         .manage(plugin_ledger)
         .manage(AppDirectories {
             app_data: path.into(),
@@ -186,6 +191,7 @@ fn settings_ipc_uses_the_managed_profile_for_trust_and_revocation() -> TestResul
         })
         .invoke_handler(tauri::generate_handler![
             list_plugin_settings,
+            get_plugin_worker_activity,
             list_stored_plugin_data,
             review_stored_plugin_data,
             purge_stored_plugin_data,
@@ -205,6 +211,7 @@ fn settings_ipc_uses_the_managed_profile_for_trust_and_revocation() -> TestResul
     let window = WebviewWindowBuilder::new(&app, "main", Default::default()).build()?;
     let auxiliary = WebviewWindowBuilder::new(&app, "design-system", Default::default()).build()?;
     assert!(invoke(&auxiliary, "list_plugin_settings", json!({})).is_err());
+    assert!(invoke(&auxiliary, "get_plugin_worker_activity", json!({})).is_err());
     assert!(invoke(&auxiliary, "list_stored_plugin_data", json!({})).is_err());
     assert!(invoke(&auxiliary, "get_plugin_presentation", json!({})).is_err());
     assert!(!path.join("plugins.sqlite").exists());
@@ -213,6 +220,10 @@ fn settings_ipc_uses_the_managed_profile_for_trust_and_revocation() -> TestResul
     assert_eq!(
         call("list_plugin_settings", json!({}))?,
         json!({"publishers": [], "installed": [], "safeMode": false})
+    );
+    assert_eq!(
+        call("get_plugin_worker_activity", json!({}))?,
+        json!({"runtime": "unavailable", "workers": []})
     );
     assert!(path.join("plugins.sqlite").is_file());
     let identity = json!({"namespace": "org.other", "fingerprint": "AB".repeat(32)});

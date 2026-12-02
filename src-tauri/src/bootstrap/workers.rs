@@ -9,6 +9,10 @@ use crate::processing::workers::{
 use std::sync::Arc;
 use tauri::{AppHandle, Manager};
 
+#[cfg(all(windows, target_arch = "x86_64"))]
+#[path = "plugin_workers.rs"]
+mod plugins;
+
 /// Instantiates and activates queue consumers focused on feature extraction during idle time.
 ///
 /// Initializes dedicated workers for iterative Thumbnail extraction (native resolution or via
@@ -51,6 +55,9 @@ pub fn init(app: &AppHandle) {
         .state::<Arc<crate::core::processing::control::ProcessingControl>>()
         .inner()
         .clone();
+
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    plugins::start(app, &lifecycle, control.budget.clone());
 
     let tool_token = lifecycle.child_token();
     let tool_handle = crate::processing::workers::tools::start(

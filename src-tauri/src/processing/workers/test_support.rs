@@ -5,7 +5,10 @@ use crate::core::path_guard::LedgerPathGuard;
 use crate::infra::database::processing::SqliteProcessingRepository;
 use crate::infra::database::{ledger::SqliteAssetLedger, queries::SqliteAssetQueries};
 use crate::infra::events::TokioEventBus;
-use sqlx::{sqlite::SqlitePoolOptions, SqlitePool};
+use sqlx::{
+    sqlite::{SqliteConnectOptions, SqlitePoolOptions},
+    SqlitePool,
+};
 use std::sync::Arc;
 
 pub(crate) type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -26,10 +29,29 @@ impl ProcessingFixture {
             .max_connections(1)
             .connect("sqlite::memory:")
             .await?;
+        Self::from_pool(pool, tempfile::tempdir()?).await
+    }
+
+    pub(crate) async fn with_persistent_catalog() -> Result<Self, Box<dyn std::error::Error>> {
+        let data = tempfile::tempdir()?;
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(
+                SqliteConnectOptions::new()
+                    .filename(data.path().join("catalog.sqlite"))
+                    .create_if_missing(true),
+            )
+            .await?;
+        Self::from_pool(pool, data).await
+    }
+
+    async fn from_pool(
+        pool: SqlitePool,
+        data: tempfile::TempDir,
+    ) -> Result<Self, Box<dyn std::error::Error>> {
         sqlx::migrate!("./migrations").run(&pool).await?;
         let registry = Arc::new(FormatRegistry::new());
         let event_bus = Arc::new(TokioEventBus::new());
-        let data = tempfile::tempdir()?;
         tokio::fs::create_dir(data.path().join("thumbnails")).await?;
         let ledger = Arc::new(SqliteAssetLedger::new(
             pool.clone(),

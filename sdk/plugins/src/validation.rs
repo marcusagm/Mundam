@@ -185,6 +185,20 @@ fn validate_metadata(manifest: &mut Manifest) -> Result<(), ValidationError> {
             return invalid("worker", "preview workers must declare assetPreview.read");
         }
     }
+    if permissions.contains(&Permission::ThumbnailPublishedWorker)
+        && (!manifest
+            .optional_permissions
+            .contains(&Permission::ThumbnailPublishedWorker)
+            || !manifest
+                .worker
+                .as_ref()
+                .is_some_and(|worker| worker.abi.is_wit_preview()))
+    {
+        return invalid(
+            "optionalPermissions",
+            "worker.thumbnailPublished must be optional and requires a WIT preview worker",
+        );
+    }
     Ok(())
 }
 

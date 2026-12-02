@@ -35,6 +35,7 @@ export const desktopPluginInspectorData: PluginInspectorDataClient = {
 /** Main-window adapter. The settings panel owns feedback for these commands. */
 export const desktopPlugins: PluginSettingsClient = {
     load: () => invoke('list_plugin_settings'),
+    workerActivity: () => invoke('get_plugin_worker_activity'),
     exportAnnotations: async () => {
         const path = await save({
             defaultPath: 'mundam-plugin-annotations.json',

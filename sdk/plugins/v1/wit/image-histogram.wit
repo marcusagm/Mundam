@@ -1,0 +1,16 @@
+package mundam:worker@0.1.0;
+
+world image-histogram {
+    import image-preview;
+    use image-preview.{preview-error};
+
+    /// Counts ordered by intensity from 0 through 255 for each 8-bit color channel.
+    record rgb-histogram {
+        width: u32,
+        height: u32,
+        red: list<u32>,
+        green: list<u32>,
+        blue: list<u32>,
+    }
+    export calculate: func() -> result<rgb-histogram, preview-error>;
+}

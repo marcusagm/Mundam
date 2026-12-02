@@ -12,6 +12,7 @@ pub mod data_management;
 pub mod derived_data;
 pub mod export;
 pub mod inspector;
+pub mod jobs;
 pub mod presentation;
 pub mod preview_access;
 
@@ -125,6 +126,14 @@ pub struct PluginActivationReview {
 /// Atomic operations on the local profile, independent of the selected asset catalog.
 #[async_trait]
 pub trait PluginRegistry: Send + Sync {
+    /// Resolves current preview grants without opening package contents.
+    /// # Errors
+    /// Propagates registry read failures.
+    async fn worker_activity_scopes(
+        &self,
+        catalog_id: &str,
+    ) -> AppResult<Vec<jobs::PluginWorkerActivityScope>>;
+
     /// Records a separately confirmed publisher. Identical active approvals may be replayed.
     async fn trust_publisher(&self, anchor: &PublisherAnchor) -> AppResult<()>;
 
@@ -148,6 +157,16 @@ pub trait PluginRegistry: Send + Sync {
         &self,
         catalog_id: &str,
     ) -> AppResult<Vec<presentation::ApprovedPluginPackage>>;
+
+    /// Lists package identities with background thumbnail consent at publication time.
+    ///
+    /// # Errors
+    /// Propagates registry failures while resolving grants for the catalog.
+    async fn background_thumbnail_activations(
+        &self,
+        catalog_id: &str,
+        published_at_ms: i64,
+    ) -> AppResult<Vec<(String, String)>>;
 
     /// Holds the current approval stable until the caller finishes its catalog operation.
     async fn lock_approved_package(
