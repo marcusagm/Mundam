@@ -197,8 +197,10 @@ fn settings_ipc_uses_the_managed_profile_for_trust_and_revocation() -> TestResul
             purge_stored_plugin_data,
             get_plugin_presentation,
             get_plugin_inspector_values,
+            inspect_plugin_histogram,
             save_plugin_inspector_value,
             trust_plugin_publisher,
+            trust_reviewed_plugin_publisher,
             revoke_plugin_publisher,
             install_reviewed_plugin,
             review_plugin_activation,
@@ -243,14 +245,51 @@ fn settings_ipc_uses_the_managed_profile_for_trust_and_revocation() -> TestResul
     .is_err());
     let admin = app.state::<DesktopPluginAdmin>();
     let (publisher, bytes) = signed_fixture("1.0.0")?;
-    tauri::async_runtime::block_on(async {
+    let ticket = tauri::async_runtime::block_on(async {
         let service = admin.service(path).await?;
-        service.trust_publisher(publisher).await?;
-        let (_, ticket) = admin.review(service, bytes).await?;
-        admin
-            .install(service, ticket.ok_or_else(expired_review)?)
-            .await
+        let mut invalid = bytes.clone();
+        if let Some(last) = invalid.last_mut() {
+            *last ^= 1;
+        }
+        assert!(admin.review_selected(service, invalid).await.is_err());
+        let (_, cancelled, _) = admin.review_selected(service, bytes.clone()).await?;
+        let cancelled = cancelled.ok_or_else(expired_review)?;
+        admin.discard(cancelled).await;
+        assert!(admin.trust_reviewed(service, cancelled).await.is_err());
+        let (change, ticket, needs_trust) = admin.review_selected(service, bytes).await?;
+        assert!(needs_trust);
+        assert!(change.preview.publisher == publisher);
+        ticket.ok_or_else(expired_review)
     })?;
+    assert!(call("install_reviewed_plugin", json!({"reviewId": ticket})).is_err());
+    assert!(invoke(
+        &auxiliary,
+        "trust_reviewed_plugin_publisher",
+        json!({"reviewId": ticket})
+    )
+    .is_err());
+    let trusted = call(
+        "trust_reviewed_plugin_publisher",
+        json!({"reviewId": ticket}),
+    )?;
+    assert_eq!(trusted["publisherTrusted"], true);
+    assert_eq!(
+        trusted["publisherFingerprint"],
+        fingerprint_hex(&publisher.fingerprint)
+    );
+    assert!(call(
+        "trust_reviewed_plugin_publisher",
+        json!({"reviewId": ticket})
+    )
+    .is_err());
+    assert_eq!(
+        call("list_plugin_settings", json!({}))?["installed"],
+        json!([])
+    );
+    call(
+        "install_reviewed_plugin",
+        json!({"reviewId": trusted["reviewId"]}),
+    )?;
     let reference = json!({"pluginId": "org.example.reference-review"});
     let activation = call("review_plugin_activation", reference.clone())?;
     assert_eq!(
@@ -280,6 +319,12 @@ fn settings_ipc_uses_the_managed_profile_for_trust_and_revocation() -> TestResul
         "assetId": "asset", "pluginId": "org.example.reference-review", "sectionId": "review",
         "packageRevision": presentation["sections"][0]["packageRevision"]
     });
+    let histogram = json!({"target": target, "calculate": false});
+    assert_eq!(
+        call("inspect_plugin_histogram", histogram.clone())?,
+        json!({"status": "runtimeUnavailable"})
+    );
+    assert!(invoke(&auxiliary, "inspect_plugin_histogram", histogram).is_err());
     let edit =
         json!({"target": target, "fieldId": "reviewed", "expectedRevision": "0", "value": true});
     assert!(invoke(

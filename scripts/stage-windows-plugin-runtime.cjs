@@ -1,11 +1,30 @@
 const { spawnSync } = require('node:child_process');
-const { copyFileSync, renameSync, rmSync } = require('node:fs');
-const { join } = require('node:path');
+const { copyFileSync, renameSync, rmSync, writeFileSync } = require('node:fs');
+const { dirname, join } = require('node:path');
 const { randomUUID } = require('node:crypto');
+const { readSigningSettings, sha256, signArtifact, workerPath } = require('./sign-windows-artifact.cjs');
 
-const target = process.env.TAURI_ENV_TARGET_TRIPLE || 'x86_64-pc-windows-msvc';
+function publishWorker(source, destination, receipt, sign) {
+    const pending = join(dirname(dirname(destination)), `mundam-worker.${randomUUID()}.pending.exe`);
+    try {
+        copyFileSync(source, pending);
+        if (receipt) sign(pending);
+        const digest = receipt && sha256(pending);
+        renameSync(pending, destination);
+        if (receipt) writeFileSync(receipt, `${digest}\n`, { flag: 'wx' });
+    } finally {
+        rmSync(pending, { force: true });
+    }
+}
 
-if (process.platform === 'win32' && target === 'x86_64-pc-windows-msvc') {
+function stage() {
+    const target = process.env.TAURI_ENV_TARGET_TRIPLE || 'x86_64-pc-windows-msvc';
+    const receipt = process.env.MUNDAM_SIGNED_WORKER_RECEIPT;
+    if (process.platform !== 'win32' || target !== 'x86_64-pc-windows-msvc') {
+        if (receipt) throw new Error('The signed plugin runtime requires Windows x64/MSVC.');
+        return;
+    }
+    const settings = receipt && readSigningSettings();
     const root = join(__dirname, '..');
     const runtime = join(root, 'sdk', 'plugins', 'runtime-probe');
     const artifacts = join(runtime, 'target');
@@ -31,14 +50,10 @@ if (process.platform === 'win32' && target === 'x86_64-pc-windows-msvc') {
     if (build.error) throw build.error;
     if (build.status !== 0) process.exit(build.status ?? 1);
 
-    const resourceRoot = join(root, 'src-tauri', 'resources', 'plugin-runtime');
-    const executable = join(resourceRoot, 'windows-x64', 'mundam-worker.exe');
-    const pending = join(resourceRoot, `mundam-worker.${randomUUID()}.pending`);
-    try {
-        copyFileSync(join(artifacts, target, 'release', 'mundam-runtime-probe.exe'), pending);
-        renameSync(pending, executable);
-    } finally {
-        rmSync(pending, { force: true });
-    }
+    publishWorker(join(artifacts, target, 'release', 'mundam-runtime-probe.exe'), workerPath, receipt, path => signArtifact(path, settings));
     console.log('Prepared the Windows x64 plugin worker resource.');
 }
+
+if (require.main === module) stage();
+
+module.exports = { publishWorker };

@@ -13,6 +13,7 @@
     "build": "vite build",
     "serve": "vite preview",
     "tauri": "node scripts/tauri.cjs",
+    "tauri:windows:release": "node scripts/tauri.cjs --windows-signed-release",
     "lint": "eslint \"src/**/*.{ts,tsx}\" vite.config.ts --max-warnings 0",
     "typecheck": "tsc --noEmit && tsc --project tsconfig.node.json --noEmit",
     "check:library": "node scripts/check-library-quality.mjs",

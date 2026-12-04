@@ -3,11 +3,14 @@
 use super::{plugin_data_management::catalog_id, plugin_derived_data};
 use crate::core::{
     plugins::{
-        derived_data::{PluginDerivedResultKey, PluginPreviewRevision},
+        derived_data::{
+            PluginDerivedResultKey, PluginPreviewRevision, IMAGE_HISTOGRAM_RESULT_ID,
+            IMAGE_HISTOGRAM_SCHEMA_VERSION,
+        },
         jobs::{
             PluginJobFinish, PluginJobLease, PluginJobStore, PluginPreviewJob,
-            PluginWorkerActivity, PluginWorkerActivityScope, PluginWorkerResult,
-            ThumbnailPublication,
+            PluginPreviewJobState, PluginWorkerActivity, PluginWorkerActivityScope,
+            PluginWorkerResult, ThumbnailPublication,
         },
         preview_access::PluginPreviewApproval,
     },
@@ -72,6 +75,40 @@ impl JobRow {
 
 #[async_trait]
 impl PluginJobStore for SqlitePluginJobStore {
+    async fn preview_state(
+        &self,
+        work: &PluginPreviewJob,
+        include_background: bool,
+    ) -> AppResult<Option<PluginPreviewJobState>> {
+        let mut transaction = self.0.begin().await?;
+        if catalog_id(&mut transaction).await? != work.approval.catalog_id {
+            return Ok(None);
+        }
+        let state: Option<String> = sqlx::query_scalar(
+            "SELECT state FROM plugin_worker_jobs WHERE asset_id = ? AND plugin_id = ?
+             AND worker_id = ? AND publisher_fingerprint = ? AND package_digest = ?
+             AND activation_epoch = ? AND source_revision = ? AND (background = 0 OR ?)",
+        )
+        .bind(&work.asset_id)
+        .bind(&work.approval.plugin_id)
+        .bind(&work.worker_id)
+        .bind(work.approval.publisher_fingerprint.as_slice())
+        .bind(work.approval.package_digest.as_slice())
+        .bind(&work.approval.activation_epoch)
+        .bind(work.source_revision.0.as_slice())
+        .bind(include_background)
+        .fetch_optional(&mut *transaction)
+        .await?;
+        transaction.commit().await?;
+        match state.as_deref() {
+            Some("pending") => Ok(Some(PluginPreviewJobState::Pending)),
+            Some("succeeded") => Ok(Some(PluginPreviewJobState::Succeeded)),
+            Some("failed" | "obsolete") => Ok(Some(PluginPreviewJobState::Failed)),
+            None => Ok(None),
+            Some(_) => Err(AppError::Internal("Invalid stored plugin job state".into())),
+        }
+    }
+
     async fn activity(
         &self,
         scopes: &[PluginWorkerActivityScope],
@@ -280,9 +317,10 @@ async fn write_worker_result(
     work: &PluginPreviewJob,
     result: PluginWorkerResult,
 ) -> AppResult<()> {
-    let (result_id, value) = match result {
+    let (result_id, schema_version, value) = match result {
         PluginWorkerResult::PreviewSignature => (
             "preview-check",
+            1,
             Map::from_iter([("signature".into(), json!("RIFFWEBP"))]),
         ),
         PluginWorkerResult::ImageHistogram {
@@ -292,7 +330,8 @@ async fn write_worker_result(
         } => {
             let [red, green, blue] = &*channels;
             (
-                "image-histogram",
+                IMAGE_HISTOGRAM_RESULT_ID,
+                IMAGE_HISTOGRAM_SCHEMA_VERSION,
                 Map::from_iter([
                     ("width".into(), json!(width)),
                     ("height".into(), json!(height)),
@@ -309,7 +348,7 @@ async fn write_worker_result(
         publisher_fingerprint: work.approval.publisher_fingerprint,
         result_id: result_id.into(),
         package_digest: work.approval.package_digest,
-        schema_version: 1,
+        schema_version,
     };
     let encoded = plugin_derived_data::encode_result(&key, &value)?;
     if !plugin_derived_data::write_result(connection, &key, work.source_revision, encoded).await? {

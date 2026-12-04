@@ -90,6 +90,11 @@ export const FileInspector: Component<{
                             <PluginInspectorSections
                                 presentation={properties.pluginInspector}
                                 assetId={activeItem()!.id}
+                                imageThumbnail={
+                                    fileType() === 'image'
+                                        ? (activeItem()?.thumbnail_path ?? '')
+                                        : undefined
+                                }
                                 client={properties.pluginInspectorData}
                                 revealSection={properties.revealSection}
                                 onSectionRevealed={properties.onSectionRevealed}

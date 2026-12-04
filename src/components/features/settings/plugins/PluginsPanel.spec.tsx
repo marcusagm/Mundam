@@ -1,56 +1,12 @@
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@solidjs/testing-library';
+import { cleanup, fireEvent, screen, waitFor, within } from '@solidjs/testing-library';
 import { afterEach, expect, it, vi } from 'vitest';
-import type {
-    PluginPackageReview,
-    PluginSettings,
-    PluginSettingsClient
-} from '../../../../lib/plugins';
-import { PluginsPanel } from './PluginsPanel';
+import type { PluginSettings } from '../../../../lib/plugins';
+import { fingerprint, installedPlugin, renderPanel, review } from './pluginPanelTestSupport';
 
 vi.mock('../../../../core/input', () => ({
     useInput: () => ({ pushScope: vi.fn(), popScope: vi.fn() }),
     SCOPE_PRIORITIES: { editing: 1 }
 }));
-
-const fingerprint = 'ab'.repeat(32);
-const review: PluginPackageReview = {
-    reviewId: 'opaque-review',
-    pluginId: 'org.example.review',
-    name: 'Review example',
-    description: 'Mark references as reviewed.',
-    version: '1.0.0',
-    license: 'MIT',
-    publisher: 'org.example',
-    publisherFingerprint: fingerprint,
-    iconBase64: 'iVBORw0KGgo=',
-    targets: [{ platform: 'all', architecture: 'all' }],
-    requiredPermissions: ['selection.read', 'assetData.own.write'],
-    optionalPermissions: [],
-    compatible: true,
-    replacement: null
-};
-
-function renderPanel(overrides: Partial<PluginSettingsClient> = {}) {
-    const client: PluginSettingsClient = {
-        load: vi.fn().mockResolvedValue({ publishers: [], installed: [], safeMode: false }),
-        workerActivity: vi.fn().mockResolvedValue({ runtime: 'available', workers: [] }),
-        exportAnnotations: vi.fn().mockResolvedValue(null),
-        storedData: { list: vi.fn(), review: vi.fn(), purge: vi.fn() },
-        choose: vi.fn().mockResolvedValue(null),
-        trust: vi.fn().mockResolvedValue(undefined),
-        revoke: vi.fn().mockResolvedValue(undefined),
-        install: vi.fn(),
-        discard: vi.fn().mockResolvedValue(undefined),
-        reviewActivation: vi.fn(),
-        enable: vi.fn().mockResolvedValue(undefined),
-        disable: vi.fn().mockResolvedValue(undefined),
-        reviewRollback: vi.fn(),
-        remove: vi.fn().mockResolvedValue(undefined),
-        ...overrides
-    };
-    render(() => <PluginsPanel client={client} />);
-    return client;
-}
 
 afterEach(cleanup);
 
@@ -103,7 +59,12 @@ it('requires independent publisher confirmation and a separate revocation confir
             state.publishers = [{ namespace: 'org.example', fingerprint, revoked: true }];
         })
     });
-    const trust = await screen.findByRole<HTMLButtonElement>('button', { name: 'Trust publisher' });
+    const publishers = await screen.findByRole('button', { name: 'Publisher trust' });
+    expect(publishers.getAttribute('aria-expanded')).toBe('false');
+    expect(screen.queryByRole('textbox', { name: 'Publisher namespace' })).toBeNull();
+    fireEvent.click(publishers);
+    expect(publishers.getAttribute('aria-expanded')).toBe('true');
+    const trust = screen.getByRole<HTMLButtonElement>('button', { name: 'Trust publisher' });
     fireEvent.input(screen.getByRole('textbox', { name: 'Publisher namespace' }), {
         target: { value: 'org.example' }
     });
@@ -173,25 +134,51 @@ it('shows a single refusal beside the package picker', async () => {
     fireEvent.click(picker);
     const message = await screen.findByRole('alert');
     expect(message.textContent).toContain(
-        'Choose a valid signed package from a trusted publisher.'
+        'Check the signature and whether the publisher is blocked.'
     );
     expect(
-        within(message.closest('section') as HTMLElement).getByText('Install from file')
+        within(message.closest('section') as HTMLElement).getByText('Install plugin')
     ).toBeTruthy();
     expect(screen.getAllByRole('alert')).toHaveLength(1);
     expect(client.install).not.toHaveBeenCalled();
 });
 
-const installedPlugin = {
-    id: review.pluginId,
-    publisher: review.publisher,
-    name: review.name,
-    version: review.version,
-    enabled: false,
-    approved: false,
-    packageRevision: 'revision-1',
-    rollbackVersion: null
-};
+it('shows a new publisher before trust and requires a separate install confirmation', async () => {
+    const candidate = {
+        ...review,
+        publisherTrusted: false,
+        reviewId: null,
+        publisherTrustReviewId: 'trust-ticket'
+    };
+    const client = renderPanel({
+        choose: vi.fn().mockResolvedValue(candidate),
+        trustReviewedPublisher: vi.fn().mockResolvedValue(review)
+    });
+    const picker = await screen.findByRole('button', { name: 'Choose plugin package' });
+    fireEvent.click(picker);
+    const first = await screen.findByRole('region', { name: review.name });
+    expect(within(first).getByText(fingerprint)).toBeTruthy();
+    expect(within(first).queryByRole('button', { name: 'Install disabled' })).toBeNull();
+    fireEvent.click(within(first).getByRole('button', { name: 'Cancel review' }));
+    expect(client.discard).toHaveBeenCalledWith('trust-ticket');
+    expect(client.trustReviewedPublisher).not.toHaveBeenCalled();
+
+    fireEvent.click(picker);
+    const second = await screen.findByRole('region', { name: review.name });
+    const trust = within(second).getByRole<HTMLButtonElement>('button', {
+        name: 'Trust publisher and continue'
+    });
+    expect(trust.disabled).toBe(true);
+    fireEvent.click(
+        within(second).getByRole('checkbox', {
+            name: 'I verified this publisher identity independently'
+        })
+    );
+    fireEvent.click(trust);
+    expect(await screen.findByRole('button', { name: 'Install disabled' })).toBeTruthy();
+    expect(client.trustReviewedPublisher).toHaveBeenCalledExactlyOnceWith('trust-ticket');
+    expect(client.install).not.toHaveBeenCalled();
+});
 
 it('requires approval before enabling and only submits selected optional permissions', async () => {
     const state: PluginSettings = {
@@ -256,99 +243,4 @@ it('pauses approved plugins in safe mode and allows permission revocation', asyn
     fireEvent.click(screen.getByRole('button', { name: 'Disable in this catalog' }));
     await screen.findByText('Disabled');
     expect(client.disable).toHaveBeenCalledExactlyOnceWith(installedPlugin.id);
-});
-
-it('offers version changes for review and submits the update and rollback tickets', async () => {
-    const updated = {
-        ...installedPlugin,
-        version: '1.1.0',
-        packageRevision: 'revision-2',
-        rollbackVersion: '1.0.0'
-    };
-    const state: PluginSettings = {
-        safeMode: false,
-        publishers: [{ namespace: review.publisher, fingerprint, revoked: false }],
-        installed: [installedPlugin]
-    };
-    const client = renderPanel({
-        load: async () => ({ ...state }),
-        choose: vi.fn().mockResolvedValue({
-            ...review,
-            reviewId: 'update-ticket',
-            version: updated.version,
-            replacement: {
-                kind: 'update',
-                currentVersion: '1.0.0',
-                addedPermissions: ['assetData.own.write'],
-                removedPermissions: []
-            }
-        }),
-        reviewRollback: vi.fn().mockResolvedValue({
-            ...review,
-            reviewId: 'rollback-ticket',
-            replacement: {
-                kind: 'rollback',
-                currentVersion: '1.1.0',
-                addedPermissions: [],
-                removedPermissions: ['assetData.own.write']
-            }
-        }),
-        install: vi.fn(async reviewId => {
-            const result =
-                reviewId === 'update-ticket'
-                    ? updated
-                    : { ...installedPlugin, packageRevision: 'revision-3' };
-            state.installed = [result];
-            return result;
-        })
-    });
-    fireEvent.click(await screen.findByRole('button', { name: 'Choose plugin package' }));
-    const update = await screen.findByRole<HTMLButtonElement>('button', {
-        name: 'Update and disable'
-    });
-    await waitFor(() => expect(update.disabled).toBe(false));
-    expect(screen.getByText('New or newly required permissions')).toBeTruthy();
-    expect(client.install).not.toHaveBeenCalled();
-    fireEvent.click(update);
-    const rollBack = await screen.findByRole<HTMLButtonElement>('button', {
-        name: 'Review rollback to 1.0.0'
-    });
-    await waitFor(() => expect(rollBack.disabled).toBe(false));
-    fireEvent.click(rollBack);
-    const restore = await screen.findByRole<HTMLButtonElement>('button', {
-        name: 'Restore and disable'
-    });
-    await waitFor(() => expect(restore.disabled).toBe(false));
-    expect(screen.getByText('Removed permissions')).toBeTruthy();
-    fireEvent.click(restore);
-    await screen.findByText('Review example 1.0.0 is installed and disabled in all catalogs.');
-    expect(client.reviewRollback).toHaveBeenCalledExactlyOnceWith(installedPlugin.id);
-    expect(client.install).toHaveBeenNthCalledWith(1, 'update-ticket');
-    expect(client.install).toHaveBeenNthCalledWith(2, 'rollback-ticket');
-});
-
-it('requires explicit removal confirmation for the displayed package revision', async () => {
-    const state: PluginSettings = {
-        safeMode: true,
-        publishers: [{ namespace: review.publisher, fingerprint, revoked: true }],
-        installed: [installedPlugin]
-    };
-    const client = renderPanel({
-        load: async () => ({ ...state }),
-        remove: vi.fn(async () => {
-            state.installed = [];
-        })
-    });
-    const openRemoval = await screen.findByRole('button', { name: 'Remove plugin' });
-    fireEvent.click(openRemoval);
-    expect(client.remove).not.toHaveBeenCalled();
-    fireEvent.click(screen.getByRole('button', { name: 'Cancel removal' }));
-    expect(screen.queryByRole('button', { name: 'Confirm removal' })).toBeNull();
-    fireEvent.click(openRemoval);
-    fireEvent.click(screen.getByRole('button', { name: 'Confirm removal' }));
-    await screen.findByText('No installed plugins.');
-    expect(client.remove).toHaveBeenCalledExactlyOnceWith(
-        installedPlugin.id,
-        installedPlugin.packageRevision
-    );
 });

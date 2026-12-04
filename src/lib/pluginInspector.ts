@@ -21,7 +21,8 @@ const PluginInspectorSectionSchema = z.object({
     viewportActionLabel: NavigationLabelSchema.optional(),
     sidebarLinkLabel: NavigationLabelSchema.optional(),
     titleBarActionLabel: NavigationLabelSchema.optional(),
-    fields: z.array(PluginInspectorFieldSchema)
+    fields: z.array(PluginInspectorFieldSchema),
+    result: z.literal('imageHistogram').optional()
 });
 
 /** Runtime validation for a renderer's data-only inspector definitions. */
@@ -53,6 +54,45 @@ export const PluginInspectorEditSchema = z.discriminatedUnion('status', [
 
 export type PluginInspectorFieldState = z.infer<typeof PluginInspectorValuesSchema>[number];
 
+const HistogramDimensionSchema = z.number().int().min(1).max(4096);
+const HistogramChannelSchema = z
+    .array(
+        z
+            .number()
+            .int()
+            .nonnegative()
+            .max(4096 ** 2)
+    )
+    .length(256);
+const PluginHistogramSchema = z
+    .object({
+        width: HistogramDimensionSchema,
+        height: HistogramDimensionSchema,
+        red: HistogramChannelSchema,
+        green: HistogramChannelSchema,
+        blue: HistogramChannelSchema
+    })
+    .refine(histogram =>
+        [histogram.red, histogram.green, histogram.blue].every(
+            channel =>
+                channel.reduce((sum, count) => sum + count, 0) ===
+                histogram.width * histogram.height
+        )
+    );
+
+/** Validates the source-scoped histogram and job states at the client boundary. */
+export const PluginHistogramStateSchema = z.discriminatedUnion('status', [
+    z.object({ status: z.literal('needsPreview') }),
+    z.object({ status: z.literal('runtimeUnavailable') }),
+    z.object({ status: z.literal('readyToCalculate') }),
+    z.object({ status: z.literal('pending') }),
+    z.object({ status: z.literal('failed') }),
+    z.object({ status: z.literal('available'), data: PluginHistogramSchema })
+]);
+
+export type PluginHistogram = z.infer<typeof PluginHistogramSchema>;
+export type PluginHistogramState = z.infer<typeof PluginHistogramStateSchema>;
+
 /** Identifies the asset and exact package displayed in the host Inspector. */
 export interface PluginSectionTarget {
     assetId: string;
@@ -64,6 +104,7 @@ export interface PluginSectionTarget {
 /** Framework-independent access to the active catalog's Inspector field values. */
 export interface PluginInspectorDataClient {
     load(target: PluginSectionTarget): Promise<PluginInspectorFieldState[]>;
+    histogram(target: PluginSectionTarget, calculate: boolean): Promise<PluginHistogramState>;
     save(edit: {
         target: PluginSectionTarget;
         fieldId: string;

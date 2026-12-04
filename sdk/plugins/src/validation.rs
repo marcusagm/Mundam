@@ -270,14 +270,14 @@ fn valid_suggested_shortcut(value: &str) -> bool {
 fn validate_inspector(manifest: &Manifest) -> Result<(), ValidationError> {
     let contributions = &manifest.contributes;
     let mut fields = HashSet::new();
-    if !(1..=32).contains(&contributions.asset_fields.len())
+    if contributions.asset_fields.len() > 32
         || !contributions.asset_fields.iter().all(|field| {
             valid_slug(&field.id) && field.schema_version > 0 && fields.insert(field.id.as_str())
         })
     {
         return invalid(
             "contributes.assetFields",
-            "expected 1 to 32 distinct field IDs with a positive schema version",
+            "expected up to 32 distinct field IDs with a positive schema version",
         );
     }
 
@@ -324,7 +324,8 @@ fn validate_inspector(manifest: &Manifest) -> Result<(), ValidationError> {
             || !section_ids.insert(&section.id)
             || !valid_text(&section.title, 80)
             || section.when.selection_count != 1
-            || !(1..=16).contains(&section.fields.len())
+            || section.fields.len() > 16
+            || (section.fields.is_empty() && section.result.is_none())
             || !section.fields.iter().all(|binding| {
                 fields.contains(binding.field.as_str())
                     && bindings.insert(&binding.field)
@@ -334,6 +335,18 @@ fn validate_inspector(manifest: &Manifest) -> Result<(), ValidationError> {
             return invalid(
                 "contributes.inspectorSections",
                 "expected unique section IDs, single selection and unique local field bindings with labels",
+            );
+        }
+        if section.result.is_some()
+            && (!manifest.permissions.contains(&Permission::AssetPreviewRead)
+                || !manifest
+                    .worker
+                    .as_ref()
+                    .is_some_and(|worker| worker.abi == crate::WorkerAbi::WitImageHistogramV1))
+        {
+            return invalid(
+                "contributes.inspectorSections.result",
+                "an imageHistogram result requires a signed histogram worker and required assetPreview.read",
             );
         }
         if section.fields.iter().any(|binding| !binding.read_only)

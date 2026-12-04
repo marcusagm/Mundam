@@ -1,0 +1,26 @@
+{
+    "manifestVersion": 1,
+    "id": "org.example.image-histogram",
+    "name": "Image histogram",
+    "description": "View the RGB distribution of the selected image thumbnail in the Inspector.",
+    "keywords": ["histogram", "rgb", "inspector"],
+    "icon": "assets/histogram.png",
+    "targets": [{ "platform": "windows", "architecture": "x64" }],
+    "version": "1.0.0",
+    "publisher": "org.example",
+    "license": "MIT",
+    "engines": { "mundamApi": ">=1.0.0 <2.0.0" },
+    "permissions": ["selection.read", "assetData.own.read", "assetPreview.read"],
+    "optionalPermissions": ["worker.thumbnailPublished"],
+    "worker": { "id": "thumbnail-histogram", "abi": "wit-image-histogram-v1" },
+    "contributes": {
+        "inspectorSections": [
+            {
+                "id": "histogram",
+                "title": "Image histogram",
+                "when": { "selectionCount": 1 },
+                "result": "imageHistogram"
+            }
+        ]
+    }
+}

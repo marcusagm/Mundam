@@ -35,7 +35,7 @@ export const PluginPublisherSection: Component<{
     return (
         <SectionGroup
             title="Trusted publishers"
-            description="Get the namespace and SHA-256 fingerprint from a trusted source before choosing a package."
+            description="For a new publisher, get its namespace and SHA-256 fingerprint from a trusted source independent of the package."
         >
             <div class="plugin-settings-section">
                 <form class="plugin-settings-fields" onSubmit={event => void submit(event)}>

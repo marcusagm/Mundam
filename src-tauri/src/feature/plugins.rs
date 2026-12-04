@@ -8,7 +8,10 @@ use crate::core::{
     AppError, AppResult,
 };
 use mundam_plugin_sdk::{
-    package::{package_key_hint, verify_package, TrustedPublisher, VerifiedPackage},
+    package::{
+        inspect_package_signature, package_key_hint, verify_package, TrustedPublisher,
+        VerifiedPackage,
+    },
     valid_namespace, Executor, Permission, Version,
 };
 use std::{collections::HashSet, sync::Arc};
@@ -17,6 +20,7 @@ mod asset_data;
 #[cfg(windows)]
 pub mod bundled_worker;
 pub mod export;
+mod histogram;
 mod inspector;
 mod package_changes;
 pub mod preview_access;
@@ -229,6 +233,50 @@ impl PluginService {
         self.registry.list_publishers().await
     }
 
+    /// Inspects a valid signature for a previously unknown publisher without granting trust.
+    /// # Errors
+    /// Rejects invalid signatures and identities that conflict with an existing or revoked entry.
+    pub(crate) async fn preview_unregistered_publisher(
+        &self,
+        bytes: Vec<u8>,
+    ) -> AppResult<(Option<PackagePreview>, Vec<u8>)> {
+        let fingerprint = package_key_hint(&bytes)
+            .map_err(|_| AppError::ValidationFailed("Invalid plugin package envelope".into()))?;
+        if self.registry.active_publisher(fingerprint).await?.is_some() {
+            return Ok((None, bytes));
+        }
+        let executor = self.executor;
+        let api_version = self.api_version.clone();
+        let (preview, bytes) = tokio::task::spawn_blocking(move || {
+            let verified = inspect_package_signature(&bytes).map_err(|_| {
+                AppError::ValidationFailed("Plugin signature or content is invalid".into())
+            })?;
+            let publisher = PublisherAnchor {
+                namespace: verified.manifest().manifest().publisher.clone(),
+                fingerprint,
+            };
+            let preview = package_preview(&verified, publisher, executor, &api_version);
+            Ok::<_, AppError>((preview, bytes))
+        })
+        .await
+        .map_err(|_| AppError::Internal("Plugin verification task failed".into()))??;
+        if self
+            .registry
+            .list_publishers()
+            .await?
+            .iter()
+            .any(|registered| {
+                registered.anchor.namespace == preview.publisher.namespace
+                    || registered.anchor.fingerprint == preview.publisher.fingerprint
+            })
+        {
+            return Err(AppError::Forbidden(
+                "Plugin publisher identity is already registered or revoked".into(),
+            ));
+        }
+        Ok((Some(preview), bytes))
+    }
+
     async fn verify(&self, bytes: Vec<u8>) -> AppResult<(PackagePreview, Vec<u8>)> {
         let fingerprint = package_key_hint(&bytes)
             .map_err(|_| AppError::ValidationFailed("Invalid plugin package envelope".into()))?;
@@ -242,28 +290,37 @@ impl PluginService {
 
         tokio::task::spawn_blocking(move || {
             let verified = check_signed_package(&bytes, &publisher)?;
-            let declaration = verified.manifest().manifest();
-            let preview = PackagePreview {
-                publisher,
-                package_digest: verified.package_digest(),
-                plugin_id: declaration.id.clone(),
-                version: declaration.version.clone(),
-                name: declaration.name.clone(),
-                description: declaration.description.clone(),
-                license: declaration.license.clone(),
-                keywords: declaration.keywords.clone(),
-                targets: declaration.targets.clone(),
-                icon_png: verified.icon().to_vec(),
-                required_permissions: declaration.permissions.clone(),
-                optional_permissions: declaration.optional_permissions.clone(),
-                experimental_worker_id: declaration.worker.as_ref().map(|worker| worker.id.clone()),
-                compatible: executor
-                    .is_some_and(|target| verified.manifest().supports(target, &api_version)),
-            };
+            let preview = package_preview(&verified, publisher, executor, &api_version);
             Ok((preview, bytes))
         })
         .await
         .map_err(|_| AppError::Internal("Plugin verification task failed".into()))?
+    }
+}
+
+fn package_preview(
+    verified: &VerifiedPackage<'_>,
+    publisher: PublisherAnchor,
+    executor: Option<Executor>,
+    api_version: &Version,
+) -> PackagePreview {
+    let declaration = verified.manifest().manifest();
+    PackagePreview {
+        publisher,
+        package_digest: verified.package_digest(),
+        plugin_id: declaration.id.clone(),
+        version: declaration.version.clone(),
+        name: declaration.name.clone(),
+        description: declaration.description.clone(),
+        license: declaration.license.clone(),
+        keywords: declaration.keywords.clone(),
+        targets: declaration.targets.clone(),
+        icon_png: verified.icon().to_vec(),
+        required_permissions: declaration.permissions.clone(),
+        optional_permissions: declaration.optional_permissions.clone(),
+        experimental_worker_id: declaration.worker.as_ref().map(|worker| worker.id.clone()),
+        compatible: executor
+            .is_some_and(|target| verified.manifest().supports(target, api_version)),
     }
 }
 

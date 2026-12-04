@@ -9,12 +9,19 @@
 param(
     [Parameter(Mandatory = $true)]
     [string]$Executable,
-    [ValidateSet('boot', 'idle', 'load', 'reopen', 'repeated', 'minimized', 'auxiliary')]
+    [ValidateSet('boot', 'idle', 'load', 'reopen', 'repeated', 'minimized', 'auxiliary', 'plugin-runtime')]
     [string]$Scenario = 'idle',
-    [string]$LogDirectory = [Environment]::GetFolderPath('Desktop')
+    [string]$LogDirectory = [Environment]::GetFolderPath('Desktop'),
+    [ValidatePattern('^[0-9a-fA-F]{64}$')]
+    [string]$ExpectedWorkerSha256,
+    [ValidatePattern('^[0-9a-fA-F]{40}$')]
+    [string]$ExpectedSignerThumbprint
 )
 
 $ErrorActionPreference = 'Stop'
+if ($ExpectedSignerThumbprint -and $Scenario -ne 'plugin-runtime') {
+    throw 'Signer verification requires the plugin-runtime scenario.'
+}
 $executablePath = (Resolve-Path -LiteralPath $Executable).ProviderPath
 if (-not (Test-Path -LiteralPath $executablePath -PathType Leaf) -or
     [IO.Path]::GetExtension($executablePath) -ine '.exe') {
@@ -32,7 +39,7 @@ $prefix = Join-Path $logRoot ("mundam-bundle-r5-{0}-{1}-{2}" -f $Scenario,
 $logPath = "$prefix.log"
 $stdoutPath = "$prefix-stdout.log"
 $stderrPath = "$prefix-stderr.log"
-$processNames = @($applicationName, 'mundam', 'ffmpeg', 'ffprobe', 'assimp', 'msedgewebview2') |
+$processNames = @($applicationName, 'mundam', 'mundam-worker', 'ffmpeg', 'ffprobe', 'assimp', 'msedgewebview2') |
     Select-Object -Unique
 
 function Get-ProcessSnapshot {
@@ -63,6 +70,32 @@ $resourceSnapshot = @(foreach ($relativePath in $resourceNames) {
     $resourceHash = if ($present) { (Get-FileHash -LiteralPath $resourcePath -Algorithm SHA256).Hash } else { $null }
     [pscustomobject]@{ Resource = $relativePath; Present = $present; SHA256 = $resourceHash }
 })
+$workerAcceptance = @()
+if ($Scenario -eq 'plugin-runtime') {
+    if (-not $ExpectedWorkerSha256) { throw 'The plugin-runtime scenario requires the build worker SHA-256.' }
+    $worker = $resourceSnapshot | Where-Object Resource -eq 'resources/plugin-runtime/windows-x64/mundam-worker.exe'
+    if (-not $worker.Present -or $worker.SHA256 -ne $ExpectedWorkerSha256) {
+        throw 'The installed worker is missing or differs from the build. Check the installation directory and installer.'
+    }
+    $installedWorker = Join-Path (Split-Path -Parent $executablePath) $worker.Resource
+    $appSignature = Get-AuthenticodeSignature -LiteralPath $executablePath
+    $workerSignature = Get-AuthenticodeSignature -LiteralPath $installedWorker
+    $workerAcceptance = @(
+        "Expected worker SHA256: $ExpectedWorkerSha256",
+        "Application Authenticode status: $($appSignature.Status)",
+        "Worker Authenticode status: $($workerSignature.Status)"
+    )
+    if ($ExpectedSignerThumbprint) {
+        foreach ($signature in @($appSignature, $workerSignature)) {
+            if ($signature.Status -ne 'Valid' -or
+                $signature.SignerCertificate.Thumbprint -ne $ExpectedSignerThumbprint -or
+                -not $signature.TimeStamperCertificate) {
+                throw "Expected a valid timestamped signature from the configured publisher on $($signature.Path) (status: $($signature.Status))."
+            }
+        }
+        $workerAcceptance += "Verified timestamped Authenticode signer: $ExpectedSignerThumbprint"
+    }
+}
 $utf8 = New-Object System.Text.UTF8Encoding($false)
 $header = @(
     'Mundam installed-bundle validation',
@@ -74,6 +107,7 @@ $header = @(
     "Raw stderr: $stderrPath",
     'Installed resource snapshot:',
     ($resourceSnapshot | ConvertTo-Json -Depth 3),
+    ($workerAcceptance -join [Environment]::NewLine),
     'Baseline processes:',
     ($before | ConvertTo-Json -Depth 3)
 ) -join [Environment]::NewLine

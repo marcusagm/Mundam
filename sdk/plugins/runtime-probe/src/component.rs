@@ -12,7 +12,9 @@ use wasmtime::{
 
 const PREVIEW_INTERFACE: &str = "mundam:worker/image-preview@0.1.0";
 const MEMORY_BYTES: usize = 4 * 1024 * 1024;
-const FUEL: u64 = 1_000_000;
+const SIGNATURE_FUEL: u64 = 1_000_000;
+// Lossless WebP thumbnails with low compression cost more to decode than the fixture.
+const HISTOGRAM_FUEL: u64 = 256_000_000;
 
 bindgen!({
     path: "../v1/wit",
@@ -144,7 +146,12 @@ pub(crate) fn execute(
         },
     );
     store.limiter(|state| &mut state.limits);
-    if store.set_fuel(FUEL).is_err() {
+    let fuel = if mode == PreviewMode::Histogram {
+        HISTOGRAM_FUEL
+    } else {
+        SIGNATURE_FUEL
+    };
+    if store.set_fuel(fuel).is_err() {
         return Outcome::GuestTrap;
     }
     if mode == PreviewMode::Histogram {

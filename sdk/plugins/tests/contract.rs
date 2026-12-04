@@ -8,9 +8,50 @@ use std::process::Command;
 
 const UNIVERSAL: &[u8] = include_bytes!("../v1/examples/reference-review/manifest.json");
 const SPECIFIC: &[u8] = include_bytes!("../v1/examples/windows-verification/manifest.json");
+const HISTOGRAM: &[u8] = include_bytes!("../v1/examples/wit-preview-check/manifest.json");
 const REVIEW_ICON: &[u8] = include_bytes!("../v1/examples/reference-review/assets/review.png");
 const WINDOWS_ICON: &[u8] =
     include_bytes!("../v1/examples/windows-verification/assets/verification.png");
+
+#[test]
+fn histogram_requires_a_bound_worker_and_required_preview_consent() -> Result<(), Box<dyn Error>> {
+    let manifest = parse_manifest(HISTOGRAM)?;
+    let section = &manifest.manifest().contributes.inspector_sections[0];
+    assert!(section.fields.is_empty());
+    assert_eq!(
+        section.result,
+        Some(mundam_plugin_sdk::InspectorResult::ImageHistogram)
+    );
+
+    let original: Value = serde_json::from_slice(HISTOGRAM)?;
+    for (pointer, value) in [
+        ("/worker/abi", json!("wit-preview-check-v1")),
+        (
+            "/permissions",
+            json!(["selection.read", "assetData.own.read"]),
+        ),
+        (
+            "/contributes/inspectorSections/0/result",
+            json!("anotherResult"),
+        ),
+    ] {
+        let mut tampered = original.clone();
+        *tampered
+            .pointer_mut(pointer)
+            .ok_or("missing histogram binding")? = value;
+        assert!(
+            parse_manifest(&serde_json::to_vec(&tampered)?).is_err(),
+            "{pointer}"
+        );
+    }
+    let mut incomplete = original;
+    incomplete["contributes"]["inspectorSections"][0]
+        .as_object_mut()
+        .ok_or("missing section")?
+        .remove("result");
+    assert!(parse_manifest(&serde_json::to_vec(&incomplete)?).is_err());
+    Ok(())
+}
 
 #[test]
 fn preview_access_requires_mandatory_selection_access() -> Result<(), Box<dyn Error>> {

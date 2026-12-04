@@ -10,8 +10,10 @@ crate-type = ["cdylib"]
 
 [features]
 histogram-fixture = []
+histogram-reference = ["dep:image-webp"]
 
 [dependencies]
+image-webp = { version = "=0.2.4", optional = true }
 wit-bindgen = "=0.51.0"
 
 [profile.release]

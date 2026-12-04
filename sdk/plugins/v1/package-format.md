@@ -18,6 +18,8 @@ O tamanho máximo do arquivo é 327.799 bytes. O verificador rejeita truncamento
 
 A política de confiança fornece um namespace exato e o SHA-256 dos 32 bytes brutos da chave pública. Esse fingerprint é diferente do hash do arquivo da chave ou de sua representação DER. O verificador compara o fingerprint esperado, confere a assinatura e valida então o manifesto e o PNG. A correspondência exige que o `publisher` validado seja igual ao namespace externo. A compatibilidade de execução é determinada no host pela versão da API e pelo alvo efetivo.
 
+Na revisão de um editor desconhecido, o Mundam usa a chave incluída para verificar a assinatura e mostrar o namespace declarado e o fingerprint. A confiança exige que o usuário compare esses dados com uma fonte independente. O autor deve disponibilizar o namespace e o fingerprint em um canal oficial do projeto. A confirmação registra a identidade e leva à revisão de instalação do mesmo arquivo.
+
 O SHA-256 do pacote completo identifica o arquivo exato que foi verificado. O futuro instalador pode vincular a aprovação a esse digest e à política de confiança vigente. O arquivo transporta uma declaração de permissões. Concessão, ativação, troca de chave e revogação pertencem à política do host.
 
 ## Envelope v2 · Worker experimental
@@ -27,6 +29,8 @@ O envelope v2 carrega um único payload Wasm associado ao campo `worker` do mani
 Um worker `wit-preview-check-v1` ou `wit-image-histogram-v1` pode declarar `worker.thumbnailPublished` em `optionalPermissions`. Quando o usuário concede também `assetPreview.read`, o Mundam pode executar esse worker em segundo plano para as novas miniaturas de imagem publicadas no catálogo aprovado. A concessão de segundo plano começa desmarcada. No estágio experimental, o consumidor está disponível no Windows x64 com o auxiliar LPAC fornecido pelo aplicativo. A entrada continua limitada a uma miniatura nativa por job.
 
 `wit-image-histogram-v1` usa o [world `image-histogram`](wit/image-histogram.wit). O ponto de entrada `calculate` devolve largura, altura e três listas de 256 contagens para as intensidades R, G e B. Cada lista soma exatamente `width × height`, com as dimensões entre 1 e 4096. A ABI assinada determina o resultado `image-histogram` de schema 1. O host escolhe o asset, a revisão da miniatura e a chave do resultado no catálogo.
+
+Uma seção de seleção individual em `contributes.inspectorSections` pode declarar `"result": "imageHistogram"` para apresentar esse resultado. A declaração exige o worker `wit-image-histogram-v1` e as permissões obrigatórias `selection.read`, `assetData.own.read` e `assetPreview.read`. O usuário pode calcular o histograma pelo Inspector. A concessão opcional de segundo plano cobre novas miniaturas publicadas depois da aprovação. [Pacote de referência](examples/wit-preview-check/manifest.json)
 
 ```json
 {

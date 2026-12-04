@@ -463,11 +463,12 @@ description = "Manages locally trusted plugin publishers and explicitly selected
 commands.allow = [
     "get_plugin_presentation",
     "get_plugin_inspector_values",
+    "inspect_plugin_histogram",
     "save_plugin_inspector_value",
     "export_plugin_annotations",
     "list_stored_plugin_data", "review_stored_plugin_data", "purge_stored_plugin_data",
     "list_plugin_settings", "get_plugin_worker_activity", "trust_plugin_publisher", "revoke_plugin_publisher",
-    "choose_plugin_package", "install_reviewed_plugin", "discard_plugin_review",
+    "choose_plugin_package", "trust_reviewed_plugin_publisher", "install_reviewed_plugin", "discard_plugin_review",
     "review_plugin_activation", "enable_reviewed_plugin", "disable_installed_plugin",
     "review_plugin_rollback", "remove_installed_plugin",
 ]

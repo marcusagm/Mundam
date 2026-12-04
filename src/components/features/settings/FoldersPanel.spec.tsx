@@ -42,6 +42,7 @@ it('opens the folder settings from the settings sidebar', async () => {
                 trust: vi.fn(),
                 revoke: vi.fn(),
                 choose: vi.fn(),
+                trustReviewedPublisher: vi.fn(),
                 install: vi.fn(),
                 discard: vi.fn(),
                 reviewActivation: vi.fn(),

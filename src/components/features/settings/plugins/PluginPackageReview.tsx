@@ -1,9 +1,10 @@
-import { createUniqueId, For, onMount, Show, type Component } from 'solid-js';
+import { createSignal, createUniqueId, For, onMount, Show, type Component } from 'solid-js';
 import type {
     PluginPackageReview as PackageReview,
     PluginPermission
 } from '../../../../lib/plugins';
 import { Button } from '../../../ui/Button';
+import { Checkbox } from '../../../ui/Checkbox';
 
 /** Describes declarative plugin permissions in Settings. */
 export const permissionLabels: Record<PluginPermission, string> = {
@@ -37,10 +38,15 @@ export const PluginPackageReview: Component<{
     review: PackageReview;
     busy: boolean;
     onInstall(reviewId: string): void;
+    onTrustPublisher(reviewId: string): void;
     onCancel(): void;
 }> = properties => {
     const heading = createUniqueId();
-    const installableReview = () => properties.review.compatible && properties.review.reviewId;
+    const [verifiedIdentity, setVerifiedIdentity] = createSignal(false);
+    const installableReview = () =>
+        properties.review.compatible &&
+        properties.review.publisherTrusted &&
+        properties.review.reviewId;
     const actionLabel = () => {
         switch (properties.review.replacement?.kind) {
             case 'update':
@@ -66,7 +72,7 @@ export const PluginPackageReview: Component<{
             <dl class="plugin-settings-details">
                 <dt>Publisher</dt>
                 <dd>{properties.review.publisher}</dd>
-                <dt>Fingerprint</dt>
+                <dt>SHA-256 fingerprint</dt>
                 <dd>
                     <code>{properties.review.publisherFingerprint}</code>
                 </dd>
@@ -112,10 +118,37 @@ export const PluginPackageReview: Component<{
                     </>
                 )}
             </Show>
-            <Show
-                when={installableReview()}
-                fallback={<p role="status">This package is incompatible with this host.</p>}
-            >
+            <Show when={!properties.review.compatible}>
+                <p role="status">This package is incompatible with this host.</p>
+            </Show>
+            <Show when={properties.review.publisherTrustReviewId} keyed>
+                {reviewId => (
+                    <div class="plugin-settings-fields">
+                        <p>
+                            The signature is valid. Confirm the publisher and fingerprint using a
+                            source independent of this package, such as the publisher’s official
+                            site.
+                        </p>
+                        <Checkbox
+                            size="sm"
+                            label="I verified this publisher identity independently"
+                            checked={verifiedIdentity()}
+                            disabled={properties.busy}
+                            onCheckedChange={setVerifiedIdentity}
+                        />
+                        <div class="plugin-settings-actions">
+                            <Button
+                                size="sm"
+                                disabled={properties.busy || !verifiedIdentity()}
+                                onClick={() => properties.onTrustPublisher(reviewId)}
+                            >
+                                Trust publisher and continue
+                            </Button>
+                        </div>
+                    </div>
+                )}
+            </Show>
+            <Show when={installableReview()}>
                 <p>
                     {properties.review.replacement
                         ? 'Changing the version clears approvals in all catalogs. Enable the package again to approve its permissions.'

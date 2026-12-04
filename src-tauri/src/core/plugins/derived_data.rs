@@ -6,6 +6,9 @@ use serde_json::{Map, Value};
 
 /// Maximum UTF-8 JSON size of a single derived result.
 pub const MAX_DERIVED_RESULT_BYTES: usize = 64 * 1024;
+/// Cache identity for the first host-validated RGB histogram payload.
+pub const IMAGE_HISTOGRAM_RESULT_ID: &str = "image-histogram";
+pub const IMAGE_HISTOGRAM_SCHEMA_VERSION: u32 = 1;
 
 /// Opaque identity of one published native thumbnail.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

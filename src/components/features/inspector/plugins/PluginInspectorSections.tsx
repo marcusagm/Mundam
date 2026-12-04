@@ -9,6 +9,7 @@ import type { PluginPresentationState } from '../../../../core/hooks/createPlugi
 import { Accordion, AccordionContent, AccordionHeader, AccordionItem } from '../../../ui/Accordion';
 import { Button } from '../../../ui/Button';
 import { PluginInspectorFields } from './PluginInspectorFields';
+import { PluginInspectorHistogram } from './PluginInspectorHistogram';
 import './plugin-inspector-sections.css';
 
 interface SectionRevealProperties {
@@ -18,6 +19,7 @@ interface SectionRevealProperties {
 
 interface SectionDataProperties {
     assetId: string;
+    imageThumbnail?: string;
     client: PluginInspectorDataClient;
 }
 
@@ -57,11 +59,43 @@ const InspectorAccordion: Component<
                             <AccordionContent>
                                 <Show when={properties.assetId} keyed>
                                     {assetId => (
-                                        <PluginInspectorFields
-                                            section={section}
-                                            assetId={assetId}
-                                            client={properties.client}
-                                        />
+                                        <>
+                                            <Show when={section.fields.length > 0}>
+                                                <PluginInspectorFields
+                                                    section={section}
+                                                    assetId={assetId}
+                                                    client={properties.client}
+                                                />
+                                            </Show>
+                                            <Show
+                                                when={
+                                                    section.result === 'imageHistogram' &&
+                                                    expanded().includes(key)
+                                                }
+                                            >
+                                                <Show
+                                                    when={properties.imageThumbnail !== undefined}
+                                                    fallback={
+                                                        <div class="plugin-inspector-histogram">
+                                                            <p>
+                                                                Select an image to view a histogram.
+                                                            </p>
+                                                        </div>
+                                                    }
+                                                >
+                                                    <PluginInspectorHistogram
+                                                        thumbnail={properties.imageThumbnail ?? ''}
+                                                        target={{
+                                                            assetId,
+                                                            pluginId: section.pluginId,
+                                                            sectionId: section.sectionId,
+                                                            packageRevision: section.packageRevision
+                                                        }}
+                                                        client={properties.client}
+                                                    />
+                                                </Show>
+                                            </Show>
+                                        </>
                                     )}
                                 </Show>
                             </AccordionContent>
@@ -101,6 +135,7 @@ export const PluginInspectorSections: Component<
                         <InspectorAccordion
                             sections={available}
                             assetId={properties.assetId}
+                            imageThumbnail={properties.imageThumbnail}
                             client={properties.client}
                             revealSection={properties.revealSection}
                             onSectionRevealed={properties.onSectionRevealed}

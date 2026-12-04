@@ -10,6 +10,8 @@ use crate::{
                 PluginInspectorFieldState, PluginSectionTarget,
             },
             data_management::{StoredPluginData, StoredPluginDataReview, StoredPluginOwner},
+            derived_data::PluginDerivedDataLedger,
+            inspector::PluginHistogramState,
             jobs::{PluginJobStore, PluginWorkerActivity, PluginWorkerRuntime},
             presentation::PluginPresentation,
             InstalledPlugin, PluginPackageChange, PluginReplacementKind,
@@ -120,6 +122,9 @@ impl From<InstalledPlugin> for InstalledDetails {
 #[serde(rename_all = "camelCase")]
 pub(crate) struct ReviewDetails {
     review_id: Option<Uuid>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    publisher_trust_review_id: Option<Uuid>,
+    publisher_trusted: bool,
     plugin_id: String,
     name: String,
     description: String,
@@ -298,6 +303,36 @@ pub(crate) async fn get_plugin_inspector_values(
         .await
 }
 
+/// Reads or requests an image histogram from the main window's approved Inspector section.
+#[tauri::command]
+pub(crate) async fn inspect_plugin_histogram<R: Runtime>(
+    _ipc: PluginSettingsRequest,
+    app: AppHandle<R>,
+    admin: State<'_, DesktopPluginAdmin>,
+    directories: State<'_, AppDirectories>,
+    jobs: State<'_, Arc<dyn PluginJobStore>>,
+    target: PluginSectionTarget,
+    calculate: bool,
+) -> AppResult<PluginHistogramState> {
+    let Some(ledger) = app.try_state::<Arc<dyn PluginDerivedDataLedger>>() else {
+        return Ok(PluginHistogramState::RuntimeUnavailable);
+    };
+    let runtime = app
+        .try_state::<PluginWorkerRuntime>()
+        .map_or(PluginWorkerRuntime::Unavailable, |runtime| *runtime.inner());
+    admin
+        .service(&directories.app_data)
+        .await?
+        .inspector_histogram(
+            ledger.inner().as_ref(),
+            jobs.inner().as_ref(),
+            target,
+            runtime,
+            calculate,
+        )
+        .await
+}
+
 /// Saves one edit from the main window's authorized Inspector.
 #[tauri::command]
 pub(crate) async fn save_plugin_inspector_value(
@@ -450,14 +485,36 @@ pub(crate) async fn choose_plugin_package(
         .map_err(|_| AppError::ValidationFailed("Choose a local plugin package.".into()))?;
     let bytes = read_selected_package(&path).await?;
     let service = admin.service(&directories.app_data).await?;
-    let (change, review_id) = admin.review(service, bytes).await?;
-    Ok(Some(review_details(change, review_id)))
+    let (change, ticket, needs_trust) = admin.review_selected(service, bytes).await?;
+    Ok(Some(review_details(change, ticket, needs_trust)))
 }
 
-fn review_details(change: PluginPackageChange, review_id: Option<Uuid>) -> ReviewDetails {
+/// Confirms the exact signing identity displayed during the current package review.
+#[tauri::command]
+pub(crate) async fn trust_reviewed_plugin_publisher(
+    _ipc: PluginSettingsRequest,
+    admin: State<'_, DesktopPluginAdmin>,
+    directories: State<'_, AppDirectories>,
+    review_id: Uuid,
+) -> AppResult<ReviewDetails> {
+    let _selection = admin.selection.try_lock().map_err(|_| {
+        AppError::ValidationFailed("A plugin package is already being reviewed".into())
+    })?;
+    let service = admin.service(&directories.app_data).await?;
+    let (change, ticket) = admin.trust_reviewed(service, review_id).await?;
+    Ok(review_details(change, ticket, false))
+}
+
+fn review_details(
+    change: PluginPackageChange,
+    ticket: Option<Uuid>,
+    needs_trust: bool,
+) -> ReviewDetails {
     let preview = change.preview;
     ReviewDetails {
-        review_id,
+        review_id: ticket.filter(|_| !needs_trust),
+        publisher_trust_review_id: ticket.filter(|_| needs_trust),
+        publisher_trusted: !needs_trust,
         plugin_id: preview.plugin_id,
         name: preview.name,
         description: preview.description,
@@ -494,7 +551,7 @@ pub(crate) async fn review_plugin_rollback(
     admin.clear_review().await;
     let service = admin.service(&directories.app_data).await?;
     let (change, id) = admin.review_rollback(service, &plugin_id).await?;
-    Ok(review_details(change, id))
+    Ok(review_details(change, id, false))
 }
 
 /// Removes the exact registry package confirmed in Settings across all catalogs.

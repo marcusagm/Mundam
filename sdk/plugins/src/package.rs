@@ -232,13 +232,31 @@ pub fn verify_package<'a>(
     if sha256(envelope.public_key) != trust.key_fingerprint {
         return Err(PackageError::UntrustedKey);
     }
+    let verified = verify_envelope(bytes, envelope)?;
+    if verified.manifest().manifest().publisher != trust.namespace {
+        return Err(PackageError::PublisherMismatch);
+    }
+    Ok(verified)
+}
+
+/// Checks a package using its embedded key for display before the user establishes trust.
+/// The returned identity is a claim authenticated by that key, not a trusted publisher.
+///
+/// # Errors
+/// Rejects invalid framing, signatures, manifests and resources.
+pub fn inspect_package_signature(bytes: &[u8]) -> Result<VerifiedPackage<'_>, PackageError> {
+    let envelope = Envelope::parse(bytes).ok_or(PackageError::InvalidEnvelope)?;
+    verify_envelope(bytes, envelope)
+}
+
+fn verify_envelope<'a>(
+    bytes: &'a [u8],
+    envelope: Envelope<'a>,
+) -> Result<VerifiedPackage<'a>, PackageError> {
     UnparsedPublicKey::new(&ED25519, envelope.public_key)
         .verify(envelope.signed_bytes, envelope.signature)
         .map_err(|_| PackageError::InvalidSignature)?;
     let manifest = parse_manifest(envelope.manifest).map_err(PackageError::InvalidContent)?;
-    if manifest.manifest().publisher != trust.namespace {
-        return Err(PackageError::PublisherMismatch);
-    }
     validate_resources(
         &manifest,
         envelope.manifest.len(),

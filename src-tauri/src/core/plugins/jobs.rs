@@ -21,6 +21,13 @@ pub struct PluginJobLease {
     pub work: PluginPreviewJob,
 }
 
+/// Status of the exact job associated with a selected source.
+pub enum PluginPreviewJobState {
+    Pending,
+    Succeeded,
+    Failed,
+}
+
 /// Output shapes authorized by the host for the signed worker ABI.
 pub enum PluginWorkerResult {
     PreviewSignature,
@@ -108,6 +115,13 @@ pub struct ThumbnailPublication {
 /// Catalog storage for idempotent enqueue, bounded recovery and atomic completion.
 #[async_trait]
 pub trait PluginJobStore: Send + Sync {
+    /// Reads one job within the host-resolved package, approval and thumbnail scope.
+    async fn preview_state(
+        &self,
+        work: &PluginPreviewJob,
+        include_background: bool,
+    ) -> AppResult<Option<PluginPreviewJobState>>;
+
     /// Summarizes jobs for the registry-authorized scopes in one catalog snapshot.
     /// # Errors
     /// Propagates catalog and scope serialization failures.

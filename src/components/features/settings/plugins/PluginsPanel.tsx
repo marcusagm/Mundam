@@ -8,7 +8,7 @@ import type {
 } from '../../../../lib/plugins';
 import { Button } from '../../../ui/Button';
 import { SectionGroup } from '../../../ui/SectionGroup';
-import { PluginPackageReview } from './PluginPackageReview';
+import { PluginInstallSection } from './PluginInstallSection';
 import { PluginActivationConsent } from './PluginActivationConsent';
 import { PluginDataSection } from './PluginDataSection';
 import { InstalledPluginList } from './InstalledPluginList';
@@ -29,6 +29,8 @@ export const PluginsPanel: Component<{ client: PluginSettingsClient }> = propert
     const [packageFailure, setPackageFailure] = createSignal('');
     const [activationFailure, setActivationFailure] = createSignal('');
     let disposed = false;
+    const packageTicket = (pending?: PackageReview) =>
+        pending?.reviewId ?? pending?.publisherTrustReviewId;
 
     const discard = (reviewId: string | null | undefined) => {
         if (reviewId) void properties.client.discard(reviewId).catch(() => undefined);
@@ -36,7 +38,7 @@ export const PluginsPanel: Component<{ client: PluginSettingsClient }> = propert
 
     onCleanup(() => {
         disposed = true;
-        discard(review()?.reviewId);
+        discard(packageTicket(review()));
         discard(untrack(activation)?.reviewId);
     });
 
@@ -71,15 +73,31 @@ export const PluginsPanel: Component<{ client: PluginSettingsClient }> = propert
         runAction(
             async () => {
                 cancelActivation();
+                discard(packageTicket(untrack(review)));
                 setReview(undefined);
                 const chosen = await properties.client.choose();
                 if (disposed) {
-                    discard(chosen?.reviewId);
+                    discard(packageTicket(chosen ?? undefined));
                     return;
                 }
                 setReview(chosen ?? undefined);
             },
-            'Could not review this package. Choose a valid signed package from a trusted publisher.',
+            'Could not review this package. Check the signature and whether the publisher is blocked.',
+            setPackageFailure
+        );
+
+    const trustReviewedPublisher = (ticket: string) =>
+        runAction(
+            async () => {
+                const nextReview = await properties.client.trustReviewedPublisher(ticket);
+                if (disposed) {
+                    discard(packageTicket(nextReview));
+                    return;
+                }
+                setReview(nextReview);
+                await refetch();
+            },
+            'Could not confirm this publisher. Choose the package again to start a new review.',
             setPackageFailure
         );
 
@@ -107,7 +125,7 @@ export const PluginsPanel: Component<{ client: PluginSettingsClient }> = propert
         runAction(
             async () => {
                 cancelActivation();
-                discard(untrack(review)?.reviewId);
+                discard(packageTicket(untrack(review)));
                 setReview(undefined);
                 const pending = await properties.client.reviewRollback(pluginId);
                 if (disposed) {
@@ -124,7 +142,7 @@ export const PluginsPanel: Component<{ client: PluginSettingsClient }> = propert
         runAction(
             async () => {
                 cancelActivation();
-                discard(untrack(review)?.reviewId);
+                discard(packageTicket(untrack(review)));
                 setReview(undefined);
                 try {
                     await properties.client.remove(plugin.id, plugin.packageRevision);
@@ -141,7 +159,7 @@ export const PluginsPanel: Component<{ client: PluginSettingsClient }> = propert
         runAction(
             async () => {
                 cancelActivation();
-                discard(untrack(review)?.reviewId);
+                discard(packageTicket(untrack(review)));
                 setReview(undefined);
                 const pending = await properties.client.reviewActivation(pluginId);
                 if (disposed) {
@@ -182,7 +200,8 @@ export const PluginsPanel: Component<{ client: PluginSettingsClient }> = propert
         <div class="settings-panel-content">
             <h2 class="settings-panel-title">Plugins</h2>
             <p class="settings-panel-description">
-                Manage trusted publishers and install signed plugins from a file.
+                Install a plugin from a signed package and manage which plugins can run in this
+                catalog.
             </p>
             <Show
                 when={settings()}
@@ -204,60 +223,40 @@ export const PluginsPanel: Component<{ client: PluginSettingsClient }> = propert
             >
                 {current => (
                     <>
-                        <PluginPublisherSection
-                            publishers={current().publishers}
+                        <PluginInstallSection
                             busy={busy()}
-                            onTrust={(namespace, fingerprint) =>
-                                runAction(async () => {
-                                    await properties.client.trust(namespace, fingerprint);
-                                    setStatus('Publisher trusted.');
-                                    await refetch();
-                                }, 'Could not trust this publisher. Check the identity and any existing registration.')
-                            }
-                            onRevoke={publisher =>
-                                runAction(async () => {
-                                    await properties.client.revoke(
-                                        publisher.namespace,
-                                        publisher.fingerprint
-                                    );
-                                    setStatus('Publisher trust revoked.');
-                                    await refetch();
-                                }, 'Could not revoke publisher trust.')
-                            }
-                        />
-                        <SectionGroup
-                            title="Install from file"
-                            description="Choose a signed package to install or update a plugin."
+                            failure={packageFailure()}
+                            review={review()}
+                            onChoose={() => void choose()}
+                            onInstall={reviewId => void install(reviewId)}
+                            onTrustPublisher={reviewId => void trustReviewedPublisher(reviewId)}
+                            onCancel={currentReview => {
+                                discard(packageTicket(currentReview));
+                                setReview(undefined);
+                            }}
                         >
-                            <div class="plugin-settings-section">
-                                <div class="plugin-settings-actions">
-                                    <Button
-                                        size="sm"
-                                        variant="outline"
-                                        disabled={busy()}
-                                        onClick={() => void choose()}
-                                    >
-                                        Choose plugin package
-                                    </Button>
-                                </div>
-                                <Show when={packageFailure()}>
-                                    <p role="alert">{packageFailure()}</p>
-                                </Show>
-                                <Show when={review()} keyed>
-                                    {currentReview => (
-                                        <PluginPackageReview
-                                            review={currentReview}
-                                            busy={busy()}
-                                            onInstall={reviewId => void install(reviewId)}
-                                            onCancel={() => {
-                                                discard(currentReview.reviewId);
-                                                setReview(undefined);
-                                            }}
-                                        />
-                                    )}
-                                </Show>
-                            </div>
-                        </SectionGroup>
+                            <PluginPublisherSection
+                                publishers={current().publishers}
+                                busy={busy()}
+                                onTrust={(namespace, fingerprint) =>
+                                    runAction(async () => {
+                                        await properties.client.trust(namespace, fingerprint);
+                                        setStatus('Publisher trusted.');
+                                        await refetch();
+                                    }, 'Could not trust this publisher. Check the identity and any existing registration.')
+                                }
+                                onRevoke={publisher =>
+                                    runAction(async () => {
+                                        await properties.client.revoke(
+                                            publisher.namespace,
+                                            publisher.fingerprint
+                                        );
+                                        setStatus('Publisher trust revoked.');
+                                        await refetch();
+                                    }, 'Could not revoke publisher trust.')
+                                }
+                            />
+                        </PluginInstallSection>
                         <SectionGroup title="Installed plugins">
                             <div class="plugin-settings-section">
                                 <InstalledPluginList

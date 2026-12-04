@@ -8,6 +8,7 @@ export interface PluginSettingsClient {
     trust(namespace: string, fingerprint: string): Promise<void>;
     revoke(namespace: string, fingerprint: string): Promise<void>;
     choose(): Promise<PluginPackageReview | null>;
+    trustReviewedPublisher(reviewId: string): Promise<PluginPackageReview>;
     install(reviewId: string): Promise<InstalledPlugin>;
     discard(reviewId: string): Promise<void>;
     reviewActivation(pluginId: string): Promise<PluginActivationReview>;
@@ -113,6 +114,8 @@ export interface PluginActivationReview {
 /** Verified package details with a one-time review identifier if compatible. */
 export interface PluginPackageReview {
     reviewId: string | null;
+    publisherTrustReviewId?: string;
+    publisherTrusted: boolean;
     pluginId: string;
     name: string;
     description: string;

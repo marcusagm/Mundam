@@ -32,17 +32,34 @@ fn bind_plugin_worker() {
     use std::io::ErrorKind;
 
     let worker = "resources/plugin-runtime/windows-x64/mundam-worker.exe";
+    const RECEIPT: &str = "MUNDAM_SIGNED_WORKER_RECEIPT";
+    println!("cargo:rerun-if-env-changed={RECEIPT}");
+    let receipt = std::env::var_os(RECEIPT).map(std::path::PathBuf::from);
     println!("cargo:rerun-if-changed=resources/plugin-runtime/windows-x64");
     if std::env::var("TARGET").as_deref() != Ok("x86_64-pc-windows-msvc") {
+        assert!(
+            receipt.is_none(),
+            "Signed runtime requires Windows x64/MSVC"
+        );
         println!("cargo:rustc-env=MUNDAM_WORKER_SHA256=");
         return;
     }
     match std::fs::read(worker) {
-        Ok(bytes) => println!(
-            "cargo:rustc-env=MUNDAM_WORKER_SHA256={:x}",
-            Sha256::digest(bytes)
-        ),
-        Err(error) if error.kind() == ErrorKind::NotFound => {
+        Ok(bytes) => {
+            let digest = format!("{:x}", Sha256::digest(bytes));
+            if let Some(path) = receipt {
+                println!("cargo:rerun-if-changed={}", path.display());
+                let signed_digest = std::fs::read_to_string(path)
+                    .expect("Signed plugin worker receipt must exist before Cargo builds Mundam");
+                assert_eq!(
+                    digest,
+                    signed_digest.trim(),
+                    "Plugin worker changed after signing"
+                );
+            }
+            println!("cargo:rustc-env=MUNDAM_WORKER_SHA256={digest}");
+        }
+        Err(error) if error.kind() == ErrorKind::NotFound && receipt.is_none() => {
             println!("cargo:rustc-env=MUNDAM_WORKER_SHA256=")
         }
         Err(error) => panic!("Could not bind the bundled plugin worker: {error}"),

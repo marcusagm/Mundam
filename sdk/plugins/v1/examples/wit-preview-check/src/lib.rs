@@ -1,21 +1,24 @@
 //! Exercises the SDK's preview resource through generated guest bindings.
 
-#[cfg(feature = "histogram-fixture")]
+#[cfg(all(feature = "histogram-fixture", not(feature = "histogram-reference")))]
 mod histogram;
 
-#[cfg(not(feature = "histogram-fixture"))]
+#[cfg(feature = "histogram-reference")]
+mod histogram_reference;
+
+#[cfg(not(any(feature = "histogram-fixture", feature = "histogram-reference")))]
 wit_bindgen::generate!({
     path: "../../wit",
     world: "preview-check",
 });
 
-#[cfg(not(feature = "histogram-fixture"))]
+#[cfg(not(any(feature = "histogram-fixture", feature = "histogram-reference")))]
 use mundam::worker::image_preview::open_selected_preview;
 
-#[cfg(not(feature = "histogram-fixture"))]
+#[cfg(not(any(feature = "histogram-fixture", feature = "histogram-reference")))]
 struct PreviewCheck;
 
-#[cfg(not(feature = "histogram-fixture"))]
+#[cfg(not(any(feature = "histogram-fixture", feature = "histogram-reference")))]
 impl Guest for PreviewCheck {
     fn read_preview_signature() -> Result<Vec<u8>, PreviewError> {
         let preview = open_selected_preview()?;
@@ -34,5 +37,5 @@ impl Guest for PreviewCheck {
     }
 }
 
-#[cfg(not(feature = "histogram-fixture"))]
+#[cfg(not(any(feature = "histogram-fixture", feature = "histogram-reference")))]
 export!(PreviewCheck);

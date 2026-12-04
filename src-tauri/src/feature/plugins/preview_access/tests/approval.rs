@@ -29,6 +29,13 @@ impl ApprovalFixture {
     }
 
     async fn install(worker: Option<(&str, &[u8])>) -> Result<Self, Box<dyn std::error::Error>> {
+        Self::install_with_result(worker, false).await
+    }
+
+    async fn install_with_result(
+        worker: Option<(&str, &[u8])>,
+        histogram: bool,
+    ) -> Result<Self, Box<dyn std::error::Error>> {
         let preview = Publisher::new().await?;
         let registry = Arc::new(SqlitePluginRegistry::open(&registry_path(&preview)).await?);
         let service = PluginService::new(registry.clone());
@@ -44,6 +51,12 @@ impl ApprovalFixture {
         }) {
             manifest["optionalPermissions"] =
                 json!(["assetPreview.read", "worker.thumbnailPublished"]);
+        }
+        if histogram {
+            manifest = serde_json::from_slice(include_bytes!(
+                "../../../../../../sdk/plugins/v1/examples/wit-preview-check/manifest.json"
+            ))?;
+            manifest["targets"] = json!([{"platform": "all", "architecture": "all"}]);
         }
         let publisher = PublisherAnchor {
             namespace: "org.example".into(),
@@ -127,6 +140,115 @@ impl ApprovalFixture {
             .prepare_signed_worker(self.preview.fixture.ledger.clone(), &self.preview, attempt)
             .await
     }
+}
+
+#[tokio::test]
+async fn plugin_inspector_histogram_requires_live_approval_and_reads_only_the_current_source(
+) -> TestResult {
+    use crate::{
+        core::plugins::{
+            asset_data::PluginSectionTarget,
+            inspector::PluginHistogramState,
+            jobs::{PluginWorkerResult, PluginWorkerRuntime},
+        },
+        infra::database::plugin_jobs::SqlitePluginJobStore,
+    };
+
+    let module = wat::parse_str("(component)")?;
+    let fixture =
+        ApprovalFixture::install_with_result(Some(("wit-image-histogram-v1", &module)), true)
+            .await?;
+    fixture.service.enable(&fixture.review, Vec::new()).await?;
+    let ledger = fixture.preview.fixture.ledger.as_ref();
+    let jobs = SqlitePluginJobStore(fixture.preview.fixture.pool.clone());
+    let locked = fixture
+        .registry
+        .lock_approved_package(&fixture.review.catalog_id, &fixture.review.plugin_id)
+        .await?
+        .ok_or("missing approval")?;
+    let revision = locked.package().revision();
+    drop(locked);
+    let target = || PluginSectionTarget {
+        asset_id: "asset".into(),
+        plugin_id: fixture.review.plugin_id.clone(),
+        section_id: "histogram".into(),
+        package_revision: revision.clone(),
+    };
+    let runtime = PluginWorkerRuntime::Available;
+    assert!(matches!(
+        fixture
+            .service
+            .inspector_histogram(ledger, &jobs, target(), runtime, false)
+            .await?,
+        PluginHistogramState::ReadyToCalculate
+    ));
+    assert!(!jobs.has_due_work().await?);
+    let mut stale = target();
+    stale.package_revision = "0".repeat(64);
+    assert!(fixture
+        .service
+        .inspector_histogram(ledger, &jobs, stale, runtime, true)
+        .await
+        .is_err());
+    assert!(matches!(
+        fixture
+            .service
+            .inspector_histogram(ledger, &jobs, target(), runtime, true)
+            .await?,
+        PluginHistogramState::Pending
+    ));
+    assert!(matches!(
+        fixture
+            .service
+            .inspector_histogram(ledger, &jobs, target(), runtime, true)
+            .await?,
+        PluginHistogramState::Pending
+    ));
+    let lease = jobs.claim().await?.ok_or("missing selected image job")?;
+    assert!(!lease.work.approval.background);
+    assert!(jobs.claim().await?.is_none());
+    let mut counts = [0; 256];
+    counts[0] = 6;
+    assert!(
+        fixture
+            .service
+            .publish_worker_result(
+                &jobs,
+                &lease,
+                PluginWorkerResult::ImageHistogram {
+                    width: 2,
+                    height: 3,
+                    channels: Box::new([counts; 3]),
+                }
+            )
+            .await?
+    );
+    let PluginHistogramState::Available { data } = fixture
+        .service
+        .inspector_histogram(ledger, &jobs, target(), runtime, false)
+        .await?
+    else {
+        return Err("missing cached histogram".into());
+    };
+    assert_eq!((data.width, data.height, data.red[0]), (2, 3, 6));
+    fixture.preview.regenerate().await?;
+    assert!(matches!(
+        fixture
+            .service
+            .inspector_histogram(ledger, &jobs, target(), runtime, false)
+            .await?,
+        PluginHistogramState::NeedsPreview
+    ));
+    fixture
+        .service
+        .revoke_publisher(fixture.publisher.clone())
+        .await?;
+    assert!(fixture
+        .service
+        .inspector_histogram(ledger, &jobs, target(), runtime, true)
+        .await
+        .is_err());
+    Ok(())
 }
 
 #[cfg(all(windows, target_arch = "x86_64"))]

@@ -26,8 +26,12 @@ struct PendingReview {
     id: Uuid,
     expires_at: Instant,
     bytes: Vec<u8>,
-    approval: InstallApproval,
-    replacement: Option<PluginReplacement>,
+    decision: ReviewDecision,
+}
+
+enum ReviewDecision {
+    Trust(PublisherAnchor),
+    Install(InstallApproval, Option<PluginReplacement>),
 }
 
 struct PendingActivation {
@@ -84,6 +88,49 @@ impl DesktopPluginAdmin {
         Ok(self.remember_review(change, bytes).await)
     }
 
+    pub(crate) async fn review_selected(
+        &self,
+        service: &PluginService,
+        bytes: Vec<u8>,
+    ) -> AppResult<(PluginPackageChange, Option<Uuid>, bool)> {
+        let (preview, bytes) = service.preview_unregistered_publisher(bytes).await?;
+        let Some(preview) = preview else {
+            let (change, ticket) = self.review(service, bytes).await?;
+            return Ok((change, ticket, false));
+        };
+        let ticket = if preview.compatible {
+            Some(
+                self.remember_decision(bytes, ReviewDecision::Trust(preview.publisher.clone()))
+                    .await,
+            )
+        } else {
+            None
+        };
+        Ok((
+            PluginPackageChange {
+                preview,
+                replacement: None,
+            },
+            ticket,
+            true,
+        ))
+    }
+
+    pub(crate) async fn trust_reviewed(
+        &self,
+        service: &PluginService,
+        id: Uuid,
+    ) -> AppResult<(PluginPackageChange, Option<Uuid>)> {
+        let review = self
+            .take_review(id, |decision| matches!(decision, ReviewDecision::Trust(_)))
+            .await?;
+        let ReviewDecision::Trust(publisher) = review.decision else {
+            return Err(expired_review());
+        };
+        service.trust_publisher(publisher).await?;
+        self.review(service, review.bytes).await
+    }
+
     pub(crate) async fn review_rollback(
         &self,
         service: &PluginService,
@@ -99,21 +146,33 @@ impl DesktopPluginAdmin {
         bytes: Vec<u8>,
     ) -> (PluginPackageChange, Option<Uuid>) {
         let id = if change.preview.compatible {
-            let id = Uuid::new_v4();
-            *self.pending.lock().await = Some(PendingReview {
-                id,
-                expires_at: Instant::now() + REVIEW_LIFETIME,
-                bytes,
-                approval: InstallApproval {
-                    package_digest: change.preview.package_digest,
-                },
-                replacement: change.replacement.clone(),
-            });
-            Some(id)
+            Some(
+                self.remember_decision(
+                    bytes,
+                    ReviewDecision::Install(
+                        InstallApproval {
+                            package_digest: change.preview.package_digest,
+                        },
+                        change.replacement.clone(),
+                    ),
+                )
+                .await,
+            )
         } else {
             None
         };
         (change, id)
+    }
+
+    async fn remember_decision(&self, bytes: Vec<u8>, decision: ReviewDecision) -> Uuid {
+        let id = Uuid::new_v4();
+        *self.pending.lock().await = Some(PendingReview {
+            id,
+            expires_at: Instant::now() + REVIEW_LIFETIME,
+            bytes,
+            decision,
+        });
+        id
     }
 
     pub(crate) async fn discard(&self, id: Uuid) {
@@ -187,23 +246,39 @@ impl DesktopPluginAdmin {
         service: &PluginService,
         id: Uuid,
     ) -> AppResult<InstalledPlugin> {
-        let review = {
-            let mut pending = self.pending.lock().await;
-            if !pending.as_ref().is_some_and(|review| review.id == id) {
-                return Err(expired_review());
-            }
-            pending
-                .take()
-                .filter(|review| Instant::now() < review.expires_at)
-        }
-        .ok_or_else(expired_review)?;
-        if let Some(replacement) = review.replacement {
+        let review = self
+            .take_review(id, |decision| {
+                matches!(decision, ReviewDecision::Install(..))
+            })
+            .await?;
+        let ReviewDecision::Install(approval, replacement) = review.decision else {
+            return Err(expired_review());
+        };
+        if let Some(replacement) = replacement {
             service
-                .replace_package(review.bytes, review.approval, &replacement)
+                .replace_package(review.bytes, approval, &replacement)
                 .await
         } else {
-            service.install(review.bytes, review.approval).await
+            service.install(review.bytes, approval).await
         }
+    }
+
+    async fn take_review(
+        &self,
+        id: Uuid,
+        accepts: impl FnOnce(&ReviewDecision) -> bool,
+    ) -> AppResult<PendingReview> {
+        let mut pending = self.pending.lock().await;
+        if !pending
+            .as_ref()
+            .is_some_and(|review| review.id == id && accepts(&review.decision))
+        {
+            return Err(expired_review());
+        }
+        pending
+            .take()
+            .filter(|review| Instant::now() < review.expires_at)
+            .ok_or_else(expired_review)
     }
 }
 

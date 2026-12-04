@@ -1,6 +1,7 @@
 import { invoke } from '@tauri-apps/api/core';
 import { save } from '@tauri-apps/plugin-dialog';
 import {
+    PluginHistogramStateSchema,
     PluginInspectorValuesSchema,
     PluginInspectorEditSchema,
     type PluginInspectorDataClient
@@ -28,6 +29,10 @@ export const desktopPluginPresentation: PluginPresentationClient = {
 export const desktopPluginInspectorData: PluginInspectorDataClient = {
     load: async target =>
         PluginInspectorValuesSchema.parse(await invoke('get_plugin_inspector_values', { target })),
+    histogram: async (target, calculate) =>
+        PluginHistogramStateSchema.parse(
+            await invoke('inspect_plugin_histogram', { target, calculate })
+        ),
     save: async edit =>
         PluginInspectorEditSchema.parse(await invoke('save_plugin_inspector_value', { edit }))
 };
@@ -53,6 +58,7 @@ export const desktopPlugins: PluginSettingsClient = {
     revoke: (namespace, fingerprint) =>
         refreshPresentationAfter(invoke('revoke_plugin_publisher', { namespace, fingerprint })),
     choose: () => invoke('choose_plugin_package'),
+    trustReviewedPublisher: reviewId => invoke('trust_reviewed_plugin_publisher', { reviewId }),
     install: reviewId => refreshPresentationAfter(invoke('install_reviewed_plugin', { reviewId })),
     discard: reviewId => invoke('discard_plugin_review', { reviewId }),
     reviewActivation: pluginId => invoke('review_plugin_activation', { pluginId }),

@@ -54,5 +54,6 @@ desktop.ini
 /src-tauri/resources/pdfium/PDFIUM_VERSION
 /src-tauri/resources/build-info/
 /src-tauri/resources/plugin-runtime/*.pending
+/src-tauri/resources/plugin-runtime/*.pending.exe
 
 /System Volume Information

@@ -194,7 +194,18 @@ pub struct InspectorSection {
     )]
     pub title_bar_action_label: Option<String>,
     pub when: SelectionCondition,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub fields: Vec<InspectorField>,
+    /// Displays the signed worker's versioned result in a host-rendered control.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub result: Option<InspectorResult>,
+}
+
+/// Read-only result types supported by the Inspector.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum InspectorResult {
+    ImageHistogram,
 }
 
 /// An explicit selection predicate without user-supplied expressions.

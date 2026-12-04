@@ -54,7 +54,8 @@ const readOnlyData: PluginInspectorDataClient = {
             state: { status: 'available', value: false, revision: '0', writable: false }
         }
     ],
-    save: vi.fn()
+    save: vi.fn(),
+    histogram: vi.fn().mockResolvedValue({ status: 'needsPreview' })
 };
 
 function renderInspector(
@@ -130,7 +131,7 @@ it('uses confirmed revisions and leaves a new selection unchanged by an older sa
             load: async () => [reviewSection],
             subscribe: () => vi.fn()
         },
-        { load, save }
+        { ...readOnlyData, load, save }
     );
     const checkbox = () =>
         screen.findByRole<HTMLButtonElement>('checkbox', { name: 'Reference reviewed' });

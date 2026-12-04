@@ -1,5 +1,6 @@
 .plugin-inspector-fields,
-.plugin-inspector-feedback {
+.plugin-inspector-feedback,
+.plugin-inspector-histogram {
     display: grid;
     gap: var(--p-space-s);
     justify-items: start;
@@ -10,9 +11,71 @@
 }
 
 .plugin-inspector-fields p,
-.plugin-inspector-feedback p {
+.plugin-inspector-feedback p,
+.plugin-inspector-histogram p {
     margin: 0;
     color: var(--text-secondary);
     font-size: var(--p-font-size-xs);
     overflow-wrap: anywhere;
+}
+
+.plugin-histogram-chart {
+    display: grid;
+    gap: var(--p-space-xs);
+    width: 100%;
+    min-width: 0;
+    margin: 0;
+    color: var(--text-secondary);
+    font-size: var(--p-font-size-xs);
+    --histogram-label-width: 5ch;
+}
+
+.plugin-histogram-scale {
+    display: flex;
+    justify-content: space-between;
+    margin-inline-start: calc(var(--histogram-label-width) + var(--p-space-xs));
+}
+
+.plugin-histogram-channel {
+    display: grid;
+    grid-template-columns: var(--histogram-label-width) minmax(0, 1fr);
+    align-items: center;
+    gap: var(--p-space-xs);
+}
+
+.plugin-histogram-channel svg {
+    width: 100%;
+    height: 24px;
+    border-block-end: 1px solid var(--border-subtle);
+}
+
+.plugin-histogram-series,
+.plugin-histogram-cursor {
+    fill: none;
+    stroke-width: 1;
+    vector-effect: non-scaling-stroke;
+}
+
+.plugin-histogram-red {
+    stroke: var(--text-destructive-no-bg);
+}
+.plugin-histogram-green {
+    stroke: var(--text-success-no-bg);
+}
+.plugin-histogram-blue {
+    stroke: var(--text-info-no-bg);
+}
+.plugin-histogram-cursor {
+    stroke: currentColor;
+    stroke-dasharray: 2 2;
+}
+
+.plugin-histogram-chart label {
+    display: grid;
+    gap: var(--p-space-xs);
+}
+
+.plugin-histogram-chart input {
+    margin: 0;
+    width: 100%;
 }

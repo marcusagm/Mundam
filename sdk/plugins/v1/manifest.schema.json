@@ -77,6 +77,50 @@
                     }
                 }
             }
+        },
+        {
+            "if": {
+                "properties": {
+                    "contributes": {
+                        "required": ["inspectorSections"],
+                        "properties": {
+                            "inspectorSections": { "contains": { "required": ["result"] } }
+                        }
+                    }
+                }
+            },
+            "then": {
+                "required": ["worker"],
+                "properties": {
+                    "permissions": { "contains": { "const": "assetPreview.read" } },
+                    "worker": { "properties": { "abi": { "const": "wit-image-histogram-v1" } } }
+                }
+            }
+        },
+        {
+            "if": {
+                "properties": {
+                    "contributes": {
+                        "required": ["inspectorSections"],
+                        "properties": {
+                            "inspectorSections": {
+                                "contains": {
+                                    "required": ["fields"],
+                                    "properties": { "fields": { "minItems": 1 } }
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            "then": {
+                "properties": {
+                    "contributes": {
+                        "required": ["assetFields"],
+                        "properties": { "assetFields": { "minItems": 1 } }
+                    }
+                }
+            }
         }
     ],
     "if": {
@@ -97,11 +141,7 @@
                     { "contains": { "const": "assetData.own.read" } }
                 ]
             },
-            "contributes": {
-                "type": "object",
-                "required": ["assetFields"],
-                "properties": { "assetFields": { "type": "array", "minItems": 1 } }
-            }
+            "contributes": { "type": "object" }
         }
     },
     "else": {
@@ -316,13 +356,18 @@
         "inspectorSection": {
             "type": "object",
             "additionalProperties": false,
-            "required": ["id", "title", "when", "fields"],
+            "required": ["id", "title", "when"],
+            "anyOf": [
+                { "required": ["fields"], "properties": { "fields": { "minItems": 1 } } },
+                { "required": ["result"] }
+            ],
             "properties": {
                 "id": { "$ref": "#/$defs/slug" },
                 "title": { "$ref": "#/$defs/title" },
                 "viewportActionLabel": { "$ref": "#/$defs/title" },
                 "sidebarLinkLabel": { "$ref": "#/$defs/title" },
                 "titleBarActionLabel": { "$ref": "#/$defs/title" },
+                "result": { "const": "imageHistogram" },
                 "when": {
                     "type": "object",
                     "additionalProperties": false,
@@ -331,7 +376,6 @@
                 },
                 "fields": {
                     "type": "array",
-                    "minItems": 1,
                     "maxItems": 16,
                     "items": {
                         "type": "object",
