@@ -1,17 +1,22 @@
-import { createSignal, createUniqueId, Show, type ParentComponent } from 'solid-js';
-import type { PluginPackageReview as PackageReview } from '../../../../lib/plugins';
+import { createSignal, createUniqueId, Show, type JSX, type ParentComponent } from 'solid-js';
+import type { PluginPackageReview as PackageReview, PluginSettings } from '../../../../lib/plugins';
 import { Button } from '../../../ui/Button';
 import { SectionGroup } from '../../../ui/SectionGroup';
 import { PluginPackageReview } from './PluginPackageReview';
+import { PluginInstallCompletion, type PluginInstallNotice } from './PluginInstallCompletion';
 
 /** Keeps package selection first and exposes publisher trust on demand. */
 export const PluginInstallSection: ParentComponent<{
     busy: boolean;
     failure: string;
     review?: PackageReview;
+    notice?: PluginInstallNotice;
+    settings: PluginSettings;
+    followUp?: JSX.Element;
     onChoose(): void;
     onInstall(reviewId: string): void;
     onTrustPublisher(reviewId: string): void;
+    onReviewPermissions(pluginId: string): void;
     onCancel(review: PackageReview): void;
 }> = properties => {
     const [publisherTrustOpen, setPublisherTrustOpen] = createSignal(false);
@@ -56,6 +61,17 @@ export const PluginInstallSection: ParentComponent<{
                             />
                         )}
                     </Show>
+                    <Show when={properties.notice} keyed>
+                        {notice => (
+                            <PluginInstallCompletion
+                                notice={notice}
+                                settings={properties.settings}
+                                busy={properties.busy}
+                                onReview={pluginId => properties.onReviewPermissions(pluginId)}
+                            />
+                        )}
+                    </Show>
+                    {properties.followUp}
                 </div>
             </SectionGroup>
             <div id={publisherTrustId} hidden={!publisherTrustOpen()}>

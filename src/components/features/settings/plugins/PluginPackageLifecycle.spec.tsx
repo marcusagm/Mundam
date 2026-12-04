@@ -10,6 +10,58 @@ vi.mock('../../../../core/input', () => ({
 
 afterEach(cleanup);
 
+it('offers catalog consent beside the completed installation and keeps cancel reversible', async () => {
+    const state: PluginSettings = {
+        publishers: [{ namespace: review.publisher, fingerprint, revoked: false }],
+        installed: [],
+        safeMode: false
+    };
+    const client = renderPanel({
+        load: async () => ({ ...state }),
+        choose: vi.fn().mockResolvedValue(review),
+        install: vi.fn(async () => {
+            state.installed = [installedPlugin];
+            return installedPlugin;
+        }),
+        reviewActivation: vi.fn().mockResolvedValue({
+            reviewId: 'catalog-consent',
+            name: review.name,
+            version: review.version,
+            requiredPermissions: ['selection.read'],
+            optionalPermissions: ['assetPreview.read']
+        }),
+        enable: vi.fn(async () => {
+            state.installed = [{ ...installedPlugin, enabled: true, approved: true }];
+        })
+    });
+    fireEvent.click(await screen.findByRole('button', { name: 'Choose plugin package' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Install disabled' }));
+    const reviewPermissions = await screen.findByRole<HTMLButtonElement>('button', {
+        name: 'Review permissions'
+    });
+    const section = reviewPermissions.closest('section');
+    expect(section?.textContent).toContain('Review example is installed.');
+    expect(client.reviewActivation).not.toHaveBeenCalled();
+    await waitFor(() => expect(reviewPermissions.disabled).toBe(false));
+    fireEvent.click(reviewPermissions);
+    const cancel = await screen.findByRole<HTMLButtonElement>('button', {
+        name: 'Cancel activation'
+    });
+    await waitFor(() => expect(cancel.disabled).toBe(false));
+    expect(cancel.closest('section')).toBe(section);
+    expect(client.enable).not.toHaveBeenCalled();
+    fireEvent.click(cancel);
+    expect(client.discard).toHaveBeenCalledWith('catalog-consent');
+    fireEvent.click(await screen.findByRole('button', { name: 'Review permissions' }));
+    const approve = await screen.findByRole<HTMLButtonElement>('button', {
+        name: 'Approve and enable'
+    });
+    await waitFor(() => expect(approve.disabled).toBe(false));
+    fireEvent.click(approve);
+    expect(await screen.findByText('Plugin enabled for this catalog.')).toBeTruthy();
+    expect(client.enable).toHaveBeenCalledExactlyOnceWith('catalog-consent', []);
+});
+
 it('offers version changes for review and submits the update and rollback tickets', async () => {
     const updated = {
         ...installedPlugin,

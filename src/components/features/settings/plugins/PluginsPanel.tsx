@@ -9,11 +9,13 @@ import type {
 import { Button } from '../../../ui/Button';
 import { SectionGroup } from '../../../ui/SectionGroup';
 import { PluginInstallSection } from './PluginInstallSection';
-import { PluginActivationConsent } from './PluginActivationConsent';
+import { PluginActivationStep } from './PluginActivationStep';
+import type { PluginInstallNotice } from './PluginInstallCompletion';
 import { PluginDataSection } from './PluginDataSection';
 import { InstalledPluginList } from './InstalledPluginList';
 import { PluginPublisherSection } from './PluginPublisherSection';
 import { PluginWorkerActivitySection } from './PluginWorkerActivitySection';
+import { createPluginPanelAction } from './createPluginPanelAction';
 import './plugins-panel.css';
 
 /** Reviews and installs locally signed packages through an injectable settings client. */
@@ -23,11 +25,19 @@ export const PluginsPanel: Component<{ client: PluginSettingsClient }> = propert
     );
     const [review, setReview] = createSignal<PackageReview>();
     const [activation, setActivation] = createSignal<PluginActivationReview>();
-    const [busy, setBusy] = createSignal(false);
-    const [status, setStatus] = createSignal('');
-    const [failure, setFailure] = createSignal('');
-    const [packageFailure, setPackageFailure] = createSignal('');
-    const [activationFailure, setActivationFailure] = createSignal('');
+    const [installNotice, setInstallNotice] = createSignal<PluginInstallNotice>();
+    const [activationAtInstall, setActivationAtInstall] = createSignal(false);
+    const {
+        busy,
+        status,
+        setStatus,
+        failure,
+        packageFailure,
+        setPackageFailure,
+        activationFailure,
+        setActivationFailure,
+        runAction
+    } = createPluginPanelAction();
     let disposed = false;
     const packageTicket = (pending?: PackageReview) =>
         pending?.reviewId ?? pending?.publisherTrustReviewId;
@@ -42,39 +52,25 @@ export const PluginsPanel: Component<{ client: PluginSettingsClient }> = propert
         discard(untrack(activation)?.reviewId);
     });
 
-    const runAction = async (
-        action: () => Promise<void>,
-        failureMessage: string,
-        showFailure: (message: string) => void = setFailure
-    ) => {
-        if (busy()) return false;
-        setBusy(true);
-        setFailure('');
-        setPackageFailure('');
-        setActivationFailure('');
-        setStatus('');
-        try {
-            await action();
-            return true;
-        } catch {
-            showFailure(failureMessage);
-            return false;
-        } finally {
-            setBusy(false);
-        }
-    };
-
     const cancelActivation = () => {
         discard(untrack(activation)?.reviewId);
         setActivation(undefined);
+    };
+    const clearPackageReview = () => {
+        discard(packageTicket(untrack(review)));
+        setReview(undefined);
+    };
+    const resetInstallFlow = () => {
+        cancelActivation();
+        setInstallNotice(undefined);
+        setActivationAtInstall(false);
     };
 
     const choose = () =>
         runAction(
             async () => {
-                cancelActivation();
-                discard(packageTicket(untrack(review)));
-                setReview(undefined);
+                resetInstallFlow();
+                clearPackageReview();
                 const chosen = await properties.client.choose();
                 if (disposed) {
                     discard(packageTicket(chosen ?? undefined));
@@ -108,13 +104,13 @@ export const PluginsPanel: Component<{ client: PluginSettingsClient }> = propert
                 setReview(undefined);
                 const installed = await properties.client.install(reviewId);
                 if (disposed) return;
-                if (replacement) {
-                    setStatus(
-                        `${installed.name} ${installed.version} is installed and disabled in all catalogs.`
-                    );
-                } else {
-                    setStatus(`${installed.name} is installed.`);
-                }
+                setInstallNotice({
+                    plugin: installed,
+                    message: replacement
+                        ? `${installed.name} ${installed.version} is installed and disabled in all catalogs.`
+                        : `${installed.name} is installed.`
+                });
+                setActivationAtInstall(true);
                 await refetch();
             },
             'Could not install this review. Choose the package again.',
@@ -124,9 +120,8 @@ export const PluginsPanel: Component<{ client: PluginSettingsClient }> = propert
     const reviewRollback = (pluginId: string) =>
         runAction(
             async () => {
-                cancelActivation();
-                discard(packageTicket(untrack(review)));
-                setReview(undefined);
+                resetInstallFlow();
+                clearPackageReview();
                 const pending = await properties.client.reviewRollback(pluginId);
                 if (disposed) {
                     discard(pending.reviewId);
@@ -141,9 +136,8 @@ export const PluginsPanel: Component<{ client: PluginSettingsClient }> = propert
     const remove = (plugin: InstalledPlugin) =>
         runAction(
             async () => {
-                cancelActivation();
-                discard(packageTicket(untrack(review)));
-                setReview(undefined);
+                resetInstallFlow();
+                clearPackageReview();
                 try {
                     await properties.client.remove(plugin.id, plugin.packageRevision);
                 } finally {
@@ -155,12 +149,12 @@ export const PluginsPanel: Component<{ client: PluginSettingsClient }> = propert
             setActivationFailure
         );
 
-    const reviewActivation = (pluginId: string) =>
+    const reviewActivation = (pluginId: string, atInstall = false) =>
         runAction(
             async () => {
                 cancelActivation();
-                discard(packageTicket(untrack(review)));
-                setReview(undefined);
+                setActivationAtInstall(atInstall);
+                clearPackageReview();
                 const pending = await properties.client.reviewActivation(pluginId);
                 if (disposed) {
                     discard(pending.reviewId);
@@ -178,7 +172,16 @@ export const PluginsPanel: Component<{ client: PluginSettingsClient }> = propert
                 setActivation(undefined);
                 await properties.client.enable(reviewId, optionalPermissions);
                 await refetch();
-                setStatus('Plugin enabled for this catalog.');
+                const notice = untrack(installNotice);
+                if (untrack(activationAtInstall) && notice) {
+                    setInstallNotice({
+                        ...notice,
+                        enabled: true,
+                        message: 'Plugin enabled for this catalog.'
+                    });
+                } else {
+                    setStatus('Plugin enabled for this catalog.');
+                }
             },
             'Could not enable this plugin. Review its permissions again.',
             setActivationFailure
@@ -187,7 +190,7 @@ export const PluginsPanel: Component<{ client: PluginSettingsClient }> = propert
     const disable = (pluginId: string) =>
         runAction(
             async () => {
-                cancelActivation();
+                resetInstallFlow();
                 await properties.client.disable(pluginId);
                 await refetch();
                 setStatus('Plugin permissions revoked for this catalog.');
@@ -195,6 +198,16 @@ export const PluginsPanel: Component<{ client: PluginSettingsClient }> = propert
             'Could not disable this plugin.',
             setActivationFailure
         );
+
+    const activationStep = () => (
+        <PluginActivationStep
+            review={activation()}
+            failure={activationFailure()}
+            busy={busy()}
+            onEnable={(id, permissions) => void enable(id, permissions)}
+            onCancel={cancelActivation}
+        />
+    );
 
     return (
         <div class="settings-panel-content">
@@ -227,13 +240,16 @@ export const PluginsPanel: Component<{ client: PluginSettingsClient }> = propert
                             busy={busy()}
                             failure={packageFailure()}
                             review={review()}
+                            notice={
+                                activationAtInstall() && activation() ? undefined : installNotice()
+                            }
+                            settings={current()}
+                            followUp={<Show when={activationAtInstall()}>{activationStep()}</Show>}
+                            onReviewPermissions={pluginId => void reviewActivation(pluginId, true)}
                             onChoose={() => void choose()}
                             onInstall={reviewId => void install(reviewId)}
                             onTrustPublisher={reviewId => void trustReviewedPublisher(reviewId)}
-                            onCancel={currentReview => {
-                                discard(packageTicket(currentReview));
-                                setReview(undefined);
-                            }}
+                            onCancel={clearPackageReview}
                         >
                             <PluginPublisherSection
                                 publishers={current().publishers}
@@ -267,21 +283,7 @@ export const PluginsPanel: Component<{ client: PluginSettingsClient }> = propert
                                     onRollback={pluginId => void reviewRollback(pluginId)}
                                     onRemove={plugin => void remove(plugin)}
                                 />
-                                <Show when={activationFailure()}>
-                                    <p role="alert">{activationFailure()}</p>
-                                </Show>
-                                <Show when={activation()} keyed>
-                                    {pending => (
-                                        <PluginActivationConsent
-                                            review={pending}
-                                            busy={busy()}
-                                            onEnable={(id, optionalPermissions) =>
-                                                void enable(id, optionalPermissions)
-                                            }
-                                            onCancel={cancelActivation}
-                                        />
-                                    )}
-                                </Show>
+                                <Show when={!activationAtInstall()}>{activationStep()}</Show>
                             </div>
                         </SectionGroup>
                         <Show when={failure()}>

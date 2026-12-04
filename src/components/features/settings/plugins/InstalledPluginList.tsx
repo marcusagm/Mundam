@@ -1,6 +1,7 @@
 import { createSignal, For, Show, type Component } from 'solid-js';
 import type { InstalledPlugin, PluginSettings } from '../../../../lib/plugins';
 import { Button } from '../../../ui/Button';
+import { canEnableInstalledPlugin } from './installedPluginAvailability';
 
 /** Shows the catalog's effective plugin state and its available actions. */
 export const InstalledPluginList: Component<{
@@ -33,7 +34,7 @@ export const InstalledPluginList: Component<{
                                         !publisher.revoked
                                 );
                             const canEnable = () =>
-                                !plugin.approved && !properties.settings.safeMode && trusted();
+                                canEnableInstalledPlugin(plugin, properties.settings);
                             return (
                                 <li class="plugin-settings-entry">
                                     <div class="plugin-settings-actions">
