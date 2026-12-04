@@ -40,7 +40,8 @@ export interface ImportApproval {
 
 /** Trusted desktop operations for managing local clients. */
 export interface ExternalImportPairingClient {
-    copyInvitation(): Promise<void>;
+    /** Copies the invitation and returns its expiry as Unix seconds. */
+    copyInvitation(): Promise<number>;
     status(): Promise<ImportPairingStatus>;
     approve(approval: ImportApproval): Promise<void>;
     reject(requestId: string): Promise<void>;

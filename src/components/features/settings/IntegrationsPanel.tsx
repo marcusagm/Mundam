@@ -46,8 +46,8 @@ export const IntegrationsPanel: Component<{
                 Control local connections from other applications.
             </p>
             <SectionGroup
-                title="Local import API"
-                description="Enable connections for this Mundam session."
+                title="Connect an application"
+                description="Choose what another application can access in this catalog."
             >
                 <div class="local-import-settings">
                     <Show
@@ -73,34 +73,49 @@ export const IntegrationsPanel: Component<{
                                 <Show
                                     when={current().available}
                                     fallback={
-                                        <p>The local import API is unavailable on this platform.</p>
+                                        <p>Local connections are unavailable on this platform.</p>
                                     }
                                 >
                                     <div class="local-import-actions">
                                         <p role="status">
-                                            {current().endpoint ? 'Enabled' : 'Disabled'}
+                                            {current().endpoint
+                                                ? 'Local connections are on.'
+                                                : 'Local connections are off.'}
                                         </p>
                                         <Button
                                             size="sm"
-                                            variant="outline"
+                                            variant={current().endpoint ? 'outline' : 'primary'}
                                             loading={busy()}
                                             onClick={() => void toggle()}
                                         >
-                                            {current().endpoint ? 'Disable API' : 'Enable API'}
+                                            {current().endpoint
+                                                ? 'Turn off connections'
+                                                : 'Turn on connections'}
                                         </Button>
                                     </div>
                                     <Show when={current().endpoint}>
                                         {endpoint => (
-                                            <dl>
-                                                <dt>Local address</dt>
-                                                <dd>
-                                                    <code>{endpoint().url}</code>
-                                                </dd>
-                                                <dt>Public key fingerprint (SHA-256)</dt>
-                                                <dd>
-                                                    <code>{endpoint().publicKeySha256}</code>
-                                                </dd>
-                                            </dl>
+                                            <>
+                                                <ImportPairingPanel
+                                                    pairing={properties.externalImport.pairing}
+                                                    disabled={busy()}
+                                                />
+                                                <details class="local-import-details">
+                                                    <summary>Connection details</summary>
+                                                    <dl>
+                                                        <dt>Local address</dt>
+                                                        <dd>
+                                                            <code>{endpoint().url}</code>
+                                                        </dd>
+                                                        <dt>Public key fingerprint (SHA-256)</dt>
+                                                        <dd>
+                                                            <code>
+                                                                {endpoint().publicKeySha256}
+                                                            </code>
+                                                        </dd>
+                                                    </dl>
+                                                </details>
+                                            </>
                                         )}
                                     </Show>
                                     <Show when={message()}>
@@ -112,9 +127,6 @@ export const IntegrationsPanel: Component<{
                     </Show>
                 </div>
             </SectionGroup>
-            <Show when={status()?.endpoint}>
-                <ImportPairingPanel pairing={properties.externalImport.pairing} disabled={busy()} />
-            </Show>
         </div>
     );
 };

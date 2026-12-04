@@ -107,7 +107,7 @@ async fn histogram_frames_require_the_signed_mode_and_exact_bounded_payload() ->
 async fn webp_histogram_fits_the_production_lpac_budget() -> TestResult {
     use image_webp::{ColorType, WebPEncoder};
     use mundam_runtime_probe::{preview::PreviewRead, windows::LpacHelper};
-    use tokio::time::Instant;
+    use tokio::{sync::oneshot, time::Instant};
 
     let component = std::fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join(
         "../v1/examples/wit-preview-check/target/histogram-reference/wasm32-unknown-unknown/release/image-histogram-reference.component.wasm",
@@ -138,6 +138,39 @@ async fn webp_histogram_fits_the_production_lpac_budget() -> TestResult {
     let helper =
         LpacHelper::stage(Path::new(env!("CARGO_BIN_EXE_mundam-runtime-probe")).to_path_buf())
             .await?;
+    let (cancel, cancelled) = oneshot::channel();
+    let mut cancel = Some(cancel);
+    let mut interrupted_reads = Vec::new();
+    let interrupted = helper
+        .run_preview_in_mode(
+            &component,
+            preview.len().try_into()?,
+            PreviewMode::Histogram,
+            Instant::now() + Duration::from_secs(5),
+            async {
+                let _ = cancelled.await;
+            },
+            |request: PreviewRead| {
+                interrupted_reads.push(request.offset);
+                let start = request.offset as usize;
+                let end = start + request.length as usize;
+                let bytes = if start == 0 {
+                    Some(preview[start..end].to_vec())
+                } else {
+                    if let Some(cancel) = cancel.take() {
+                        let _ = cancel.send(());
+                    }
+                    None
+                };
+                async move {
+                    match bytes {
+                        Some(bytes) => Ok(bytes),
+                        None => future::pending().await,
+                    }
+                }
+            },
+        )
+        .await;
     let result = helper
         .run_preview_in_mode(
             &component,
@@ -155,6 +188,8 @@ async fn webp_histogram_fits_the_production_lpac_budget() -> TestResult {
         )
         .await;
     helper.close().await?;
+    assert_eq!(interrupted?, Outcome::Cancelled);
+    assert_eq!(interrupted_reads, [0, 64 * 1024]);
     let outcome = result?;
     let Outcome::HistogramCompleted(actual) = outcome else {
         panic!("expected RGB histogram, received {outcome:?}");

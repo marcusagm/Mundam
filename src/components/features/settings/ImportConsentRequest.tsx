@@ -5,9 +5,9 @@ import { Checkbox } from '../../ui/Checkbox';
 
 /** Permission labels shared by the request and connected-client views. */
 export const importScopeLabels: Record<ImportScope, string> = {
-    'folders.read': 'Read selected folder trees',
-    'tags.read': 'Read the catalog’s tags',
-    'assets.import': 'Import into selected folder trees',
+    'folders.read': 'View selected folders and their subfolders',
+    'tags.read': 'View tags in this catalog',
+    'assets.import': 'Add files to selected folders',
     'tags.assignOnImport': 'Assign existing tags to imported files'
 };
 
@@ -23,13 +23,21 @@ interface ImportConsentRequestProperties {
 export const ImportConsentRequest: Component<ImportConsentRequestProperties> = properties => {
     const [scopes, setScopes] = createSignal<ImportScope[]>([]);
     const [rootIds, setRootIds] = createSignal<string[]>([]);
+    const selectedScopes = () => {
+        const requested = scopes().filter(scope =>
+            properties.request.requestedScopes.includes(scope)
+        );
+        return requested.includes('assets.import')
+            ? requested
+            : requested.filter(scope => scope !== 'tags.assignOnImport');
+    };
     const needsRoots = () =>
-        scopes().includes('folders.read') || scopes().includes('assets.import');
+        selectedScopes().includes('folders.read') || selectedScopes().includes('assets.import');
     const selectedRoots = () =>
         properties.catalog.roots.filter(root => rootIds().includes(root.id));
     const canApprove = () =>
         !properties.disabled &&
-        scopes().length > 0 &&
+        selectedScopes().length > 0 &&
         (!needsRoots() || selectedRoots().length > 0);
 
     const selectScope = (scope: ImportScope, checked: boolean) => {
@@ -54,11 +62,11 @@ export const ImportConsentRequest: Component<ImportConsentRequestProperties> = p
                         <Checkbox
                             size="sm"
                             label={importScopeLabels[scope]}
-                            checked={scopes().includes(scope)}
+                            checked={selectedScopes().includes(scope)}
                             disabled={
                                 properties.disabled ||
                                 (scope === 'tags.assignOnImport' &&
-                                    !scopes().includes('assets.import'))
+                                    !selectedScopes().includes('assets.import'))
                             }
                             onCheckedChange={checked => selectScope(scope, checked)}
                         />
@@ -67,10 +75,12 @@ export const ImportConsentRequest: Component<ImportConsentRequestProperties> = p
             </fieldset>
             <Show when={needsRoots()}>
                 <fieldset>
-                    <legend>Allowed library roots</legend>
+                    <legend>Folders this application can access</legend>
                     <For
                         each={properties.catalog.roots}
-                        fallback={<p>Add an indexed root to grant folder access.</p>}
+                        fallback={
+                            <p>Link a folder to this catalog before granting folder access.</p>
+                        }
                     >
                         {root => (
                             <Checkbox
@@ -107,7 +117,7 @@ export const ImportConsentRequest: Component<ImportConsentRequestProperties> = p
                         properties.approve({
                             requestId: properties.request.id,
                             catalogId: properties.catalog.catalogId,
-                            scopes: scopes(),
+                            scopes: selectedScopes(),
                             rootIds: needsRoots() ? selectedRoots().map(root => root.id) : []
                         })
                     }

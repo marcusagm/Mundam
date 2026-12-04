@@ -50,16 +50,22 @@ async function checkPairing() {
         });
     const verifyStaging = process.argv.includes('--verify-staging');
     const verifyPublication = process.argv.includes('--verify-publication');
-    const scopes = verifyStaging || verifyPublication
-        ? ['folders.read', 'assets.import']
-        : ['folders.read', 'tags.read'];
+    const verifyRevocation = process.argv.includes('--verify-revocation');
+    const verifyReconnection = process.argv.includes('--verify-reconnect');
+    if (verifyRevocation && verifyReconnection) {
+        throw new Error('Run the reconnect and revocation checks separately.');
+    }
+    const scopes =
+        verifyStaging || verifyPublication
+            ? ['folders.read', 'assets.import']
+            : ['folders.read', 'tags.read'];
     const request = await post('/v1/pairing/requests', {
         code: invitation.code,
         clientName: 'Mundam pairing check',
         scopes
     });
     if (request.status !== 202) throw new Error(`Pairing request returned HTTP ${request.status}.`);
-    console.log('Pairing requested. Refresh requests in Mundam, select the grants, and approve.');
+    console.log('Pairing requested. Review the request and choose its permissions in Mundam.');
     while (Date.now() < invitation.expiresAt * 1000) {
         await pause(3000);
         const claim = await post('/v1/pairing/claims', request.data);
@@ -104,16 +110,40 @@ async function checkPairing() {
                 !capabilities.grants.includes('assets.import') ||
                 roots.length !== 1
             ) {
-                throw new Error('Publication check requires PNG support and exactly one granted test root.');
+                throw new Error(
+                    'Publication check requires PNG support and exactly one granted test root.'
+                );
             }
             await checkImportPublication(server, identity, token, roots[0].id);
         }
-        if (process.argv.includes('--verify-reconnect')) {
+        if (verifyReconnection) {
             await verifyReconnect(server, identity, token);
+        }
+        if (verifyRevocation) {
+            await checkRevocation(server, identity, token);
         }
         return;
     }
     throw new Error('The request was not approved before the invitation expired.');
+}
+
+async function checkRevocation(server, identity, token) {
+    console.log('Revoke Mundam pairing check in Connected applications.');
+    const deadline = Date.now() + 90_000;
+    while (Date.now() < deadline) {
+        await pause(2000);
+        const response = await exchange(server, identity, 'GET', '/v1/capabilities', { token });
+        if (response.status === 401) {
+            console.log('Revocation verified: the original credential was refused.');
+            return;
+        }
+        if (response.status === 429) {
+            await pause(5000);
+        } else if (response.status !== 200) {
+            throw new Error(`Revocation check returned HTTP ${response.status}.`);
+        }
+    }
+    throw new Error('The application was still authorized after 90 seconds.');
 }
 
 async function verifyReconnect(server, identity, token) {
