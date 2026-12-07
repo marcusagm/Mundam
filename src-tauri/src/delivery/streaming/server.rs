@@ -24,7 +24,6 @@ use std::time::Duration;
 use tracing::{error, instrument, warn};
 
 use axum::http::HeaderValue;
-use std::net::SocketAddr;
 use std::path::Path as StdPath;
 use std::sync::Arc;
 use tauri::{AppHandle, Manager};
@@ -43,6 +42,14 @@ use crate::delivery::streaming::http_diagnostics::{track_handler, ActiveHandlers
 use crate::delivery::streaming::linear_manager::LinearManager;
 use crate::delivery::streaming::process_manager::ProcessManager;
 use tokio::sync::RwLock;
+
+/// Binds a private media listener before publishing its address to the WebView.
+///
+/// # Errors
+/// Returns the operating system error if an IPv4 loopback socket cannot be opened.
+pub async fn bind_listener() -> std::io::Result<tokio::net::TcpListener> {
+    tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).await
+}
 
 /// Shared server state for Axum handlers.
 #[derive(Clone)]
@@ -77,9 +84,9 @@ impl IntoResponse for StreamError {
 const SEGMENT_DURATION: u32 = 4;
 
 /// Initializes and starts the Axum streaming server.
-pub async fn start_server(
+pub fn start_server(
     app_handle: AppHandle,
-    port: u16,
+    listener: tokio::net::TcpListener,
     shutdown_token: CancellationToken,
 ) -> tauri::async_runtime::JoinHandle<()> {
     let asset_query = app_handle
@@ -135,22 +142,10 @@ pub async fn start_server(
         ))
         .with_state(state);
 
-    let addr = SocketAddr::from(([127, 0, 0, 1], port));
-    tracing::info!("Streaming server listening on http://{}", addr);
-
     let shutdown_process_manager = process_manager.clone();
     let shutdown_linear_manager = linear_manager.clone();
     let shutdown_lifecycle = lifecycle.clone();
     tauri::async_runtime::spawn(async move {
-        let listener = match tokio::net::TcpListener::bind(addr).await {
-            Ok(listener) => listener,
-            Err(error) => {
-                tracing::error!("Failed to bind streaming server to {}: {}", addr, error);
-                lifecycle.report_failure("streaming server bind");
-                shutdown_token.cancel();
-                return;
-            }
-        };
         // These futures are joined inside the registered server owner, never detached.
         let process_cleanup = super::maintenance::run(
             "processes",
@@ -953,6 +948,17 @@ async fn serve_file(
 mod tests {
     use super::*;
     use std::path::Path;
+
+    #[tokio::test]
+    async fn simultaneous_media_listeners_get_distinct_loopback_addresses() -> std::io::Result<()> {
+        let (first_listener, second_listener) = tokio::try_join!(bind_listener(), bind_listener())?;
+        let first_address = first_listener.local_addr()?;
+        let second_address = second_listener.local_addr()?;
+        assert!(first_address.ip().is_loopback());
+        assert!(second_address.ip().is_loopback());
+        assert_ne!(first_address.port(), second_address.port());
+        Ok(())
+    }
 
     #[tokio::test]
     async fn cors_allows_packaged_and_development_origins_without_opening_other_sites(

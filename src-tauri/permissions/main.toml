@@ -264,6 +264,11 @@ identifier = "allow-get-streaming-token"
 description = "Enables get_streaming_token for streaming server authentication"
 commands.allow = ["get_streaming_token"]
 
+[[permission]]
+identifier = "allow-get-streaming-address"
+description = "Enables reading the local media listener address"
+commands.allow = ["get_streaming_address"]
+
 # Color Analysis
 [[permission]]
 identifier = "allow-get-asset-colors"

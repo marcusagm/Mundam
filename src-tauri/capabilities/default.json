@@ -96,6 +96,7 @@
     "allow-retry-processing-worker",
     "allow-check-processing-tools",
     "allow-get-streaming-token",
+    "allow-get-streaming-address",
     "allow-get-asset-colors",
     "allow-reextract-asset-colors",
     "allow-reextract-all-colors",
@@ -134,17 +135,6 @@
     "allow-apply-duplicate-metadata-merge",
     "allow-get-active-duplicate-rule-set",
     "allow-rebuild-duplicate-index",
-    {
-      "identifier": "http:default",
-      "allow": [
-        {
-          "url": "http://127.0.0.1:9876/*"
-        },
-        {
-          "url": "http://localhost:9876/*"
-        }
-      ]
-    },
     "clipboard-manager:default",
     "clipboard-manager:allow-write-text"
   ]

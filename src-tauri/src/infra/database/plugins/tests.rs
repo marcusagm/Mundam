@@ -192,6 +192,7 @@ async fn swaps_signed_versions_atomically_and_consumes_the_rollback_slot(
     let first_bytes = sign_package(&serde_json::to_vec(&first_declaration)?, ICON, &key)?;
     let (_, second_bytes) = package("org.example", "1.1.0", ">=1.0.0 <2.0.0", 14)?;
     let (_, unsupported_bytes) = package("org.example", "2.0.0", ">=2.0.0 <3.0.0", 14)?;
+    let (_, unsupported_same_version) = package("org.example", "1.0.0", ">=2.0.0 <3.0.0", 14)?;
     let (_, equal_precedence) = package("org.example", "1.0.0+repack", ">=1.0.0 <2.0.0", 14)?;
     service.trust_publisher(publisher.clone()).await?;
     let initial = service.review_package_change(first_bytes.clone()).await?;
@@ -217,24 +218,28 @@ async fn swaps_signed_versions_atomically_and_consumes_the_rollback_slot(
         .review_package_change(unsupported_bytes.clone())
         .await?;
     assert!(!unsupported.preview.compatible);
+    assert!(unsupported.replacement.is_none());
+    let unsupported_repack = service
+        .review_package_change(unsupported_same_version)
+        .await?;
+    assert!(!unsupported_repack.preview.compatible);
+    assert!(unsupported_repack.replacement.is_none());
+
+    let change = service.review_package_change(second_bytes.clone()).await?;
+    let reviewed = change.replacement.as_ref().ok_or("missing update")?;
     assert!(service
         .replace_package(
             unsupported_bytes,
             InstallApproval {
                 package_digest: unsupported.preview.package_digest,
             },
-            unsupported
-                .replacement
-                .as_ref()
-                .ok_or("missing replacement")?
+            reviewed
         )
         .await
         .is_err());
     assert!(service.list_installed("catalog-a").await?[0].enabled);
     assert!(registry.rollback_package(&id).await?.is_none());
 
-    let change = service.review_package_change(second_bytes.clone()).await?;
-    let reviewed = change.replacement.as_ref().ok_or("missing update")?;
     assert_eq!(reviewed.kind, PluginReplacementKind::Update);
     assert_eq!(reviewed.added_permissions, [Permission::OwnDataWrite]);
     let update = InstallApproval {

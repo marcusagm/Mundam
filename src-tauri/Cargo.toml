@@ -12,6 +12,9 @@ rust-version = "1.85"
 name = "mundam_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
+[features]
+macos-import-pilot = []
+
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
 
@@ -20,6 +23,7 @@ sha2 = "0.10"
 
 [dependencies]
 mundam-plugin-sdk = { path = "../sdk/plugins" }
+tempfile = "3.10"
 url = "2"
 tauri = { version = "2", features = ["macos-private-api"] }
 libc = "0.2"
@@ -106,12 +110,15 @@ mundam-runtime-transport = { path = "../sdk/plugins/runtime-transport" }
 sha2 = "0.10"
 arboard = { version = "3.6.1", default-features = false }
 rcgen = { version = "=0.13.2", default-features = false, features = ["ring"] }
-tempfile = "3.10"
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security_Cryptography"] }
 zeroize = "1"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"
+objc2-core-foundation = { version = "0.3", default-features = false, features = ["std", "CFArray", "CFData", "CFDictionary", "CFNumber", "CFString"] }
+objc2-security = { version = "0.3", default-features = false, features = ["SecBase", "SecItem", "SecKeychain"] }
+rcgen = { version = "=0.13.2", default-features = false, features = ["ring"] }
+zeroize = "1"
 
 
 
@@ -127,7 +134,6 @@ opt-level = 3
 
 [dev-dependencies]
 mundam-runtime-transport = { path = "../sdk/plugins/runtime-transport" }
-tempfile = "3.10"
 tauri = { version = "2", features = ["test"] }
 subtle = "2"
 tower = { version = "0.5", features = ["util"] }

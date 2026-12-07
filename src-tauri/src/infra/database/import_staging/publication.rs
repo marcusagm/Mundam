@@ -69,6 +69,15 @@ impl SqliteImportStaging {
                 }
             };
             let app_identity = crate::infra::filesystem::identity::read(&app_data).await?;
+            #[cfg(not(windows))]
+            if app_identity.device != destination.identity.device {
+                settle(&mut transaction, &attempt, None, &row.manifest).await?;
+                transaction.commit().await?;
+                return Err(AppError::ValidationFailed(
+                    "Cross-volume import is unsupported on this platform".into(),
+                )
+                .into());
+            }
             let (mut temporary, volume_prepared, _volume_directory) = if app_identity.device
                 != destination.identity.device
             {

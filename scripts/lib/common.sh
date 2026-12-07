@@ -114,15 +114,16 @@ install_node_deps() {
     ok "npm dependencies installed from the lockfile"
 }
 
-# Succeeds if the file is a binary/library for the current OS (guards against files
-# committed for another platform, e.g. a macOS ffmpeg on Linux).
+# Checks the file format and, on macOS, the architecture needed by this shell.
 is_native_binary() {
     local f="$1" magic
     [ -f "$f" ] || return 1
-    magic="$(head -c 4 "$f" | od -An -tx1 | tr -d ' \n')"
     case "$(uname -s)" in
-        Linux)  [ "$magic" = "7f454c46" ] ;;
-        Darwin) case "$magic" in cffaedfe|feedfacf|cafebabe|feedface|cefaedfe) return 0 ;; *) return 1 ;; esac ;;
+        Linux)
+            magic="$(head -c 4 "$f" | od -An -tx1 | tr -d ' \n')"
+            [ "$magic" = "7f454c46" ]
+            ;;
+        Darwin) lipo "$f" -verify_arch "$(uname -m)" >/dev/null 2>&1 ;;
         *) return 1 ;;
     esac
 }
@@ -133,17 +134,19 @@ stage_tool() {
     dest="$TAURI_DIR/$dest_dir/$name"
     mkdir -p "$TAURI_DIR/$dest_dir"
     src="$(command -v "$name" || true)"
-    if [ -n "$src" ]; then
+    if [ -n "$src" ] && { [ "$(uname -s)" != Darwin ] || is_native_binary "$src"; }; then
         cp -f "$src" "$dest"
-        chmod +x "$dest"
+        # Tauri copies the resource mode and must be able to refresh it on rebuild.
+        chmod u+w,a+x "$dest"
         ok "Updated $name from $src"
         return 0
     fi
     if is_native_binary "$dest" && "$dest" -version >/dev/null 2>&1; then
+        chmod u+w,a+x "$dest"
         ok "$name already staged in src-tauri/$dest_dir (no system copy found)"
         return 0
     fi
-    [ "$required" = required ] && die "$name not found in PATH after installation."
+    [ "$required" = required ] && die "No native $name found in PATH or staged resources."
     warn "$name not found; related features will be unavailable."
 }
 
@@ -169,18 +172,61 @@ stage_ffmpeg() {
     warn "Review src-tauri/resources/build-info/ffmpeg-$platform.txt before redistribution; FFmpeg license and source obligations depend on this exact build."
 }
 
+# Assimp's macOS executable and runtime library must match the setup architecture.
+stage_macos_assimp() (
+    local source_tool="$1" resource_dir="$2" staging_dir source_library
+    local library_name="libassimp.6.dylib"
+    if is_native_binary "$resource_dir/bin/assimp" &&
+        is_native_binary "$resource_dir/lib/$library_name" &&
+        "$resource_dir/bin/assimp" version >/dev/null 2>&1; then
+        chmod u+w,a+x "$resource_dir/bin/assimp"
+        chmod u+w "$resource_dir/lib/$library_name"
+        ok "assimp already staged with its native library"
+        return 0
+    fi
+    if [ ! -f "$resource_dir/bin/assimp" ] && [ -z "$source_tool" ]; then
+        warn "assimp CLI not found; 3D model previews (OBJ/FBX/DAE...) will be unavailable."
+        return 0
+    fi
+    is_native_binary "$source_tool" ||
+        die "No native Assimp found in PATH. Install Assimp for $(uname -m)."
+    source_library="$(dirname "$source_tool")/../lib/$library_name"
+    is_native_binary "$source_library" ||
+        die "No native $library_name found alongside $source_tool."
+
+    staging_dir="$(mktemp -d "$resource_dir/.assimp.XXXXXX")"
+    trap 'rm -rf "$staging_dir"' EXIT
+    mkdir -p "$staging_dir/bin" "$staging_dir/lib"
+    cp -L "$source_tool" "$staging_dir/bin/assimp"
+    cp -L "$source_library" "$staging_dir/lib/$library_name"
+    chmod u+w,a+x "$staging_dir/bin/assimp"
+    chmod u+w "$staging_dir/lib/$library_name"
+    "$staging_dir/bin/assimp" version >/dev/null 2>&1 ||
+        die "Assimp could not run with the staged library."
+
+    mkdir -p "$resource_dir/bin" "$resource_dir/lib"
+    mv -f "$staging_dir/lib/$library_name" "$resource_dir/lib/$library_name"
+    mv -f "$staging_dir/bin/assimp" "$resource_dir/bin/assimp"
+    ok "Staged assimp and its native library from $source_tool"
+)
+
 # Assimp is optional (3D model conversion). The app looks for resources/assimp/<platform>/bin/assimp.
 stage_assimp() {
-    local platform="$1" dest
+    local platform="$1" dest src
     log "Staging Assimp"
     dest="$TAURI_DIR/resources/assimp/$platform/bin/assimp"
     mkdir -p "$TAURI_DIR/resources/assimp/$platform/bin"
+    src="$(command -v assimp || true)"
+    if [ "$platform" = macos ]; then
+        stage_macos_assimp "$src" "$TAURI_DIR/resources/assimp/macos"
+        return
+    fi
     if is_native_binary "$dest"; then
         ok "assimp already staged"
-    elif have assimp; then
-        cp -f "$(command -v assimp)" "$dest"
+    elif [ -n "$src" ]; then
+        cp -f "$src" "$dest"
         chmod +x "$dest"
-        ok "Staged assimp from $(command -v assimp)"
+        ok "Staged assimp from $src"
     else
         warn "assimp CLI not found; 3D model previews (OBJ/FBX/DAE...) will be unavailable."
     fi

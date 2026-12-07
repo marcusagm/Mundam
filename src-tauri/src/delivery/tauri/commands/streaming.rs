@@ -3,15 +3,28 @@
 //! Provides the Tauri commands required for the frontend to interact with
 //! the streaming server and transcoding engine.
 
-use crate::core::error::AppResult;
+use crate::core::error::{AppError, AppResult};
 use crate::core::repository::AssetQueryHandler;
 use crate::delivery::tauri::admission::IpcRequest;
 use crate::delivery::tauri::commands::queries::StreamingSessionToken;
 use crate::feature::transcoding::cache::{CacheStats, TranscodeCache};
 use crate::feature::transcoding::detector::{self, MediaKind};
 use crate::feature::transcoding::profiles::TranscodeQuality;
+use std::net::SocketAddr;
 use std::sync::Arc;
 use tauri::{AppHandle, Manager, State};
+
+/// Address assigned to this instance's media listener, if the bind succeeded.
+pub struct StreamingListenerAddress(pub Option<SocketAddr>);
+
+/// Returns the loopback address assigned to the running app's media listener.
+#[tauri::command]
+pub fn get_streaming_address(
+    _ipc: IpcRequest,
+    address: State<'_, StreamingListenerAddress>,
+) -> Option<String> {
+    address.0.map(|address| format!("http://{address}"))
+}
 
 /// Checks if a file needs transcoding for playback.
 #[tauri::command]
@@ -40,6 +53,10 @@ pub async fn is_native_format(
 }
 
 /// Generates a streaming URL for an asset.
+///
+/// # Errors
+/// Returns an error if the listener is unavailable, the asset cannot be read,
+/// or its format has no streaming strategy.
 #[tauri::command]
 pub async fn get_stream_url(
     _ipc: IpcRequest,
@@ -48,7 +65,10 @@ pub async fn get_stream_url(
 ) -> AppResult<String> {
     let session_token = app_handle.state::<StreamingSessionToken>();
     let registry = app_handle.state::<Arc<crate::core::formats::registry::FormatRegistry>>();
-    let port = 9876; // Default port
+    let address = app_handle
+        .state::<StreamingListenerAddress>()
+        .0
+        .ok_or_else(|| AppError::ToolUnavailable("Media streaming listener".into()))?;
 
     // Check if it's native or needs HLS
     let query_handler = app_handle.state::<Arc<dyn AssetQueryHandler>>();
@@ -64,23 +84,23 @@ pub async fn get_stream_url(
 
     match strategy {
         PlaybackStrategy::Native => Ok(format!(
-            "http://localhost:{}/stream/{}?token={}",
-            port, asset.id, session_token.0
+            "http://{}/stream/{}?token={}",
+            address, asset.id, session_token.0
         )),
         PlaybackStrategy::LinearHls | PlaybackStrategy::AudioLinearHls => Ok(format!(
-            "http://localhost:{}/hls-live/{}/index.m3u8?token={}",
-            port, asset.id, session_token.0
+            "http://{}/hls-live/{}/index.m3u8?token={}",
+            address, asset.id, session_token.0
         )),
         PlaybackStrategy::Hls | PlaybackStrategy::AudioHls => Ok(format!(
-            "http://localhost:{}/playlist/{}/playlist.m3u8?token={}",
-            port, asset.id, session_token.0
+            "http://{}/playlist/{}/playlist.m3u8?token={}",
+            address, asset.id, session_token.0
         )),
         _ => {
             if media_kind != MediaKind::Unknown {
                 // Fallback to standard HLS if strategy isn't None but it's a media format
                 Ok(format!(
-                    "http://localhost:{}/playlist/{}/playlist.m3u8?token={}",
-                    port, asset.id, session_token.0
+                    "http://{}/playlist/{}/playlist.m3u8?token={}",
+                    address, asset.id, session_token.0
                 ))
             } else {
                 Err(crate::core::error::AppError::UnsupportedFormat(

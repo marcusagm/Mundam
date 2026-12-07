@@ -3,7 +3,8 @@
 //! Manages the setup of the internal HTTP server (Axum), the instantiation of the
 //! on-demand HLS transcode manager, and health-checks for native video conversion dependencies.
 
-use crate::delivery::streaming::server::start_server;
+use crate::delivery::streaming::server::{bind_listener, start_server};
+use crate::delivery::tauri::commands::streaming::StreamingListenerAddress;
 use crate::feature::transcoding::cache::TranscodeCache;
 use std::sync::Arc;
 use tauri::{AppHandle, Manager};
@@ -57,9 +58,24 @@ pub async fn init(app: &AppHandle) {
     app.manage(transcode_cache);
 
     // Start Streaming Server (Axum)
-    let server_token = lifecycle.child_token();
-    let server_handle = start_server(app.clone(), 9876, server_token.clone()).await;
-    lifecycle.register("streaming_server".to_string(), server_token, server_handle);
+    let listener = bind_listener()
+        .await
+        .and_then(|listener| Ok((listener.local_addr()?, listener)));
+    let streaming_address = match listener {
+        Ok((address, listener)) => {
+            let server_token = lifecycle.child_token();
+            let server_handle = start_server(app.clone(), listener, server_token.clone());
+            lifecycle.register("streaming_server".to_string(), server_token, server_handle);
+            tracing::info!(%address, "Streaming server listening");
+            Some(address)
+        }
+        Err(error) => {
+            tracing::error!(%error, "Failed to bind the loopback streaming server");
+            lifecycle.report_failure("streaming server bind");
+            None
+        }
+    };
+    app.manage(StreamingListenerAddress(streaming_address));
 
     // FFmpeg Health Check
     let availability = tauri::async_runtime::spawn_blocking(

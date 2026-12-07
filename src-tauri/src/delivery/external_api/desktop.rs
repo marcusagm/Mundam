@@ -1,15 +1,15 @@
-//! Owner for the explicitly activated Windows import listener.
-#[cfg(windows)]
+//! Owns the explicitly activated desktop import listener.
+#[cfg(any(windows, all(target_os = "macos", feature = "macos-import-pilot")))]
 use super::listener::ImportHttpsListener;
-#[cfg(windows)]
+#[cfg(any(windows, all(target_os = "macos", feature = "macos-import-pilot")))]
 use crate::infra::database::import_staging::SqliteImportStaging;
-#[cfg(windows)]
+#[cfg(any(windows, all(target_os = "macos", feature = "macos-import-pilot")))]
 use crate::infra::import_identity;
 use crate::{
     core::{ledger::port::TransactionalAssetLedger, AppError, AppResult},
     lifecycle::LifecycleRegistry,
 };
-#[cfg(windows)]
+#[cfg(any(windows, all(target_os = "macos", feature = "macos-import-pilot")))]
 use base64::{engine::general_purpose::STANDARD, Engine};
 use serde::Serialize;
 use sqlx::SqlitePool;
@@ -42,6 +42,12 @@ pub struct DesktopImportService {
 }
 
 impl DesktopImportService {
+    /// Reports whether the build includes the protected identity and publication adapters.
+    pub(crate) const AVAILABLE: bool = cfg!(any(
+        windows,
+        all(target_os = "macos", feature = "macos-import-pilot")
+    ));
+
     /// Returns the public endpoint and the running server's pairing identity.
     pub(crate) async fn pairing_session(&self) -> AppResult<(ImportEndpoint, [u8; 32])> {
         self.running
@@ -67,7 +73,7 @@ impl DesktopImportService {
     ///
     /// # Errors
     /// Returns identity, socket and initialization failures, or cancellation during shutdown.
-    #[cfg(windows)]
+    #[cfg(any(windows, all(target_os = "macos", feature = "macos-import-pilot")))]
     pub async fn start(
         &self,
         lifecycle: &Arc<LifecycleRegistry>,
@@ -150,7 +156,7 @@ impl DesktopImportService {
     ///
     /// # Errors
     /// Always returns a validation error until the platform adapter is implemented.
-    #[cfg(not(windows))]
+    #[cfg(not(any(windows, all(target_os = "macos", feature = "macos-import-pilot"))))]
     pub async fn start(
         &self,
         _lifecycle: &Arc<LifecycleRegistry>,

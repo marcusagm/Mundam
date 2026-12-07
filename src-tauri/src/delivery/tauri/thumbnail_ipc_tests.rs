@@ -3,6 +3,7 @@
 use super::get_thumbnail_processing_status;
 use crate::core::processing::control::{ProcessingControl, WorkerKind};
 use crate::core::processing::{ProcessingKind, ProcessingOutcome, ProcessingRepository};
+use crate::delivery::tauri::TEST_LOCAL_APP_URL;
 use crate::processing::workers::test_support::{ProcessingFixture, TestResult};
 use serde_json::{json, Value};
 use std::sync::Arc;
@@ -18,12 +19,6 @@ impl crate::core::processing::tools::ExtractionToolProbe for AvailableTools {
     }
 }
 
-/// Tauri serves the local app from a platform-specific origin that capabilities match as `local`.
-#[cfg(windows)]
-const LOCAL_APP_URL: &str = "http://tauri.localhost";
-#[cfg(not(windows))]
-const LOCAL_APP_URL: &str = "tauri://localhost";
-
 fn invoke_processing(
     window: &tauri::WebviewWindow<tauri::test::MockRuntime>,
     command: &str,
@@ -35,7 +30,9 @@ fn invoke_processing(
             cmd: command.into(),
             callback: tauri::ipc::CallbackFn(0),
             error: tauri::ipc::CallbackFn(1),
-            url: LOCAL_APP_URL.parse().map_err(|error| format!("{error}"))?,
+            url: TEST_LOCAL_APP_URL
+                .parse()
+                .map_err(|error| format!("{error}"))?,
             body: tauri::ipc::InvokeBody::Json(body),
             headers: Default::default(),
             invoke_key: tauri::test::INVOKE_KEY.into(),
@@ -135,7 +132,7 @@ fn processing_thumbnail_status_ipc_authorizes_library_windows_and_rejects_splash
                 cmd: "get_thumbnail_processing_status".into(),
                 callback: tauri::ipc::CallbackFn(0),
                 error: tauri::ipc::CallbackFn(1),
-                url: LOCAL_APP_URL.parse()?,
+                url: TEST_LOCAL_APP_URL.parse()?,
                 body: tauri::ipc::InvokeBody::Json(
                     json!({ "assetIds": ["failed-heic", "queued"] }),
                 ),

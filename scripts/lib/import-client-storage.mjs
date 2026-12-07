@@ -1,7 +1,50 @@
 import { spawn } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { once } from 'node:events';
-import { mkdir, open } from 'node:fs/promises';
-import { dirname, join } from 'node:path';
+import { mkdir, open, stat } from 'node:fs/promises';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const macKeychainHelper = fileURLToPath(
+    new URL('../../src-tauri/target/macos-import-client/mundam-import-keychain', import.meta.url)
+);
+
+async function useMacKeychain(operation, path, helper, bytes) {
+    const account = createHash('sha256').update(resolve(path)).digest('hex');
+    const child = spawn(helper ?? macKeychainHelper, [operation, account], {
+        stdio: ['pipe', 'pipe', 'ignore']
+    });
+    const closed = once(child, 'close');
+    child.stdin.on('error', () => {});
+    child.stdin.end(bytes);
+    const chunks = [];
+    child.stdout.on('data', value => chunks.push(value));
+    const [code] = await closed.catch(error => {
+        if (error.code === 'ENOENT')
+            throw new Error(
+                'Build the macOS Keychain helper with npm run build:import-keychain:macos.'
+            );
+        throw error;
+    });
+    if (code === 0) return Buffer.concat(chunks);
+    if (code === 3 && operation === 'exists') return null;
+    if (code === 3) throw new Error('The Keychain profile is missing. Pair again.');
+    if (code === 4) throw new Error('A Keychain profile already exists for this path.');
+    throw new Error('The macOS Keychain could not protect or open the credential.');
+}
+
+/** Checks for an existing profile before asking the desktop to approve a new pairing. */
+export async function profileExists(path, helper) {
+    if (process.platform === 'darwin')
+        return (await useMacKeychain('exists', path, helper)) !== null;
+    try {
+        await stat(path);
+        return true;
+    } catch (error) {
+        if (error.code === 'ENOENT') return false;
+        throw error;
+    }
+}
 
 /** Reads a regular local file without allocating beyond the protocol limit. */
 export async function readBounded(path, limit) {
@@ -70,9 +113,14 @@ export async function protectProfile(bytes, decrypt = false) {
     return Buffer.from(Buffer.concat(chunks).toString('ascii'), 'base64');
 }
 
-/** Saves only the encrypted credential and public trust information. */
-export async function saveProfile(path, profile) {
-    const encrypted = await protectProfile(Buffer.from(JSON.stringify(profile)));
+/** Saves the profile using the current user's platform credential store. */
+export async function saveProfile(path, profile, helper) {
+    const bytes = Buffer.from(JSON.stringify(profile));
+    if (process.platform === 'darwin') {
+        await useMacKeychain('save', path, helper, bytes);
+        return;
+    }
+    const encrypted = await protectProfile(bytes);
     await mkdir(dirname(path), { recursive: true });
     const file = await open(path, 'wx', 0o600);
     try {
@@ -83,8 +131,11 @@ export async function saveProfile(path, profile) {
     }
 }
 
-/** Opens a credential scoped to the current Windows user. */
-export async function loadProfile(path) {
+/** Opens a credential scoped to the current user. */
+export async function loadProfile(path, helper) {
+    if (process.platform === 'darwin') {
+        return JSON.parse((await useMacKeychain('load', path, helper)).toString('utf8'));
+    }
     const protectedBytes = await readBounded(path, 32 * 1024);
     return JSON.parse((await protectProfile(protectedBytes, true)).toString('utf8'));
 }

@@ -1,6 +1,9 @@
 //! Local import HTTP adapter. The listener must serve it over HTTPS on IPv4 loopback.
 pub(crate) mod desktop;
-#[cfg(windows)]
+#[cfg(any(
+    windows,
+    all(target_os = "macos", any(test, feature = "macos-import-pilot"))
+))]
 mod discovery;
 mod handlers;
 pub mod listener;

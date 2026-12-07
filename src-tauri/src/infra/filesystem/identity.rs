@@ -33,14 +33,16 @@ pub fn read_sync(path: &Path) -> io::Result<FileIdentity> {
             "Symbolic links do not identify managed entries",
         ));
     }
+    #[cfg(unix)]
+    return Ok(read_unix_metadata(&metadata));
+    #[cfg(windows)]
     native_identity(path)
 }
 
 #[cfg(unix)]
-fn native_identity(path: &Path) -> io::Result<FileIdentity> {
+pub(super) fn read_unix_metadata(metadata: &std::fs::Metadata) -> FileIdentity {
     use std::os::unix::fs::MetadataExt;
-    let metadata = std::fs::metadata(path)?;
-    Ok(FileIdentity {
+    FileIdentity {
         device: metadata.dev(),
         object: metadata.ino(),
         birth: metadata
@@ -48,7 +50,7 @@ fn native_identity(path: &Path) -> io::Result<FileIdentity> {
             .ok()
             .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
             .and_then(|duration| u64::try_from(duration.as_nanos()).ok()),
-    })
+    }
 }
 
 #[cfg(windows)]

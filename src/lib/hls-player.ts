@@ -10,7 +10,6 @@
  */
 
 import { invokeCommand as invoke } from './api';
-import { fetch } from '@tauri-apps/plugin-http';
 
 /**
  * Configuration options for the HLS player.
@@ -35,21 +34,34 @@ export interface HlsPlayerState {
     buffered: number;
 }
 
-/** HLS streaming server base URL */
-export const HLS_SERVER_URL = 'http://127.0.0.1:9876';
+/** Base URL assigned to this desktop instance's media listener. */
+let streamingAddress: string | null = null;
 
 /** Cached session token for streaming server authentication */
 let cachedStreamingToken: string | null = null;
 
 /**
- * Initialize the streaming session token by fetching it from the backend.
+ * Loads the bound listener address and its credential before media URLs are constructed.
  *
- * Must be called once during app initialization before unknown streaming URLs
- * are constructed. The token is cached for the lifetime of the session.
+ * @returns A promise that resolves once the session configuration is available.
  */
 export async function initStreamingToken(): Promise<void> {
     if (cachedStreamingToken) return;
-    cachedStreamingToken = await invoke<string>('get_streaming_token');
+    const [address, token] = await Promise.all([
+        invoke<string | null>('get_streaming_address'),
+        invoke<string>('get_streaming_token')
+    ]);
+    streamingAddress = address;
+    cachedStreamingToken = token;
+}
+
+/**
+ * Returns the loopback origin to use for media URLs in this session.
+ *
+ * @returns The bound origin, or null when the media listener is unavailable.
+ */
+export function getStreamingAddress(): string | null {
+    return streamingAddress;
 }
 
 /**
@@ -78,7 +90,8 @@ function buildTokenSuffix(): string {
  * @returns {string} The M3U8 playlist URL with authentication token
  */
 export function getHlsPlaylistUrl(assetId: string, quality: string = 'standard'): string {
-    return `${HLS_SERVER_URL}/playlist/${assetId}/playlist.m3u8?quality=${quality}${buildTokenSuffix()}`;
+    if (!streamingAddress) return '';
+    return `${streamingAddress}/playlist/${assetId}/playlist.m3u8?quality=${quality}${buildTokenSuffix()}`;
 }
 
 /**
@@ -87,7 +100,8 @@ export function getHlsPlaylistUrl(assetId: string, quality: string = 'standard')
  * @returns {string} The probe endpoint URL with authentication token
  */
 export function getHlsProbeUrl(assetId: string): string {
-    return `${HLS_SERVER_URL}/probe/${assetId}?_=1${buildTokenSuffix()}`;
+    if (!streamingAddress) return '';
+    return `${streamingAddress}/probe/${assetId}?_=1${buildTokenSuffix()}`;
 }
 
 /**
@@ -111,6 +125,7 @@ export interface VideoProbeResult {
  */
 export async function probeVideo(assetId: string): Promise<VideoProbeResult> {
     const url = getHlsProbeUrl(assetId);
+    if (!url) throw new Error('Media streaming listener is unavailable.');
     const response = await fetch(url);
 
     if (!response.ok) {
@@ -124,8 +139,9 @@ export async function probeVideo(assetId: string): Promise<VideoProbeResult> {
  * Check if HLS streaming server is available
  */
 export async function isHlsServerAvailable(): Promise<boolean> {
+    if (!streamingAddress) return false;
     try {
-        const response = await fetch(`${HLS_SERVER_URL}/health`, {
+        const response = await fetch(`${streamingAddress}/health`, {
             method: 'GET'
         });
         return response.ok;

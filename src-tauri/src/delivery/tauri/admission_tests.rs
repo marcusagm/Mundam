@@ -1,5 +1,6 @@
 use super::*;
 use crate::core::error::AppResult;
+use crate::delivery::tauri::TEST_LOCAL_APP_URL;
 use serde_json::{json, Value};
 use std::{
     sync::atomic::{AtomicBool, Ordering},
@@ -64,7 +65,7 @@ fn invoke(
             cmd: command.into(),
             callback: tauri::ipc::CallbackFn(0),
             error: tauri::ipc::CallbackFn(1),
-            url: "http://tauri.localhost"
+            url: TEST_LOCAL_APP_URL
                 .parse()
                 .map_err(|error| json!(format!("{error}")))?,
             body: tauri::ipc::InvokeBody::Json(body),
@@ -115,8 +116,14 @@ fn real_command_extraction_rejects_all_return_types_before_missing_state_or_argu
         .manage(admission.clone())
         .manage(crate::feature::startup::StartupService::default())
         .manage(crate::delivery::tauri::commands::queries::StreamingSessionToken("fixture".into()))
+        .manage(
+            crate::delivery::tauri::commands::streaming::StreamingListenerAddress(Some(
+                std::net::SocketAddr::from(([127, 0, 0, 1], 49152)),
+            )),
+        )
         .invoke_handler(tauri::generate_handler![
             crate::delivery::tauri::commands::queries::get_streaming_token,
+            crate::delivery::tauri::commands::streaming::get_streaming_address,
             crate::delivery::tauri::commands::queries::get_asset,
             crate::delivery::tauri::commands::streaming::get_quality_options,
             crate::delivery::tauri::commands::streaming::ffmpeg_available,
@@ -128,12 +135,17 @@ fn real_command_extraction_rejects_all_return_types_before_missing_state_or_argu
         invoke(&window, "get_streaming_token", json!({})).map_err(|error| error.to_string())?,
         "fixture"
     );
+    assert_eq!(
+        invoke(&window, "get_streaming_address", json!({})).map_err(|error| error.to_string())?,
+        "http://127.0.0.1:49152"
+    );
     // Decoding fails after extracting the guard; it must be released even then.
     assert!(invoke(&window, "get_asset", json!({})).is_err());
     assert!(admission.active_commands().is_empty());
     admission.close();
     for command in [
         "get_streaming_token",
+        "get_streaming_address",
         "get_asset",
         "get_quality_options",
         "ffmpeg_available",

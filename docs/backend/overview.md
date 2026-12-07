@@ -345,6 +345,8 @@ Implementa handlers para esquemas de URI customizados, permitindo que o frontend
 
 Um servidor HTTP de alta performance baseado em **Axum** que roda em paralelo ao Tauri. É utilizado para streaming on-the-fly de vídeos pesados via HLS.
 
+Cada instância recebe uma porta IPv4 de loopback antes de publicar o endereço via IPC. O WebView usa o endereço e o token da própria sessão para sondas e reprodução, com as origens permitidas pelo CORS do servidor. [Inicialização](../../src-tauri/src/bootstrap/streaming.rs) · [Cliente](../../src/lib/hls-player.ts)
+
 *   **`server.rs`**: O motor do servidor Axum, gerenciando rotas, autenticação via token de sessão e streaming de arquivos.
 *   **`playlist.rs`**, **`segment.rs`**: Lógica para geração dinâmica de playlists `.m3u8` e segmentos `.ts` para HLS.
 *   **`process_manager.rs`**: Gerencia os processos do transcodificador vinculados a uma sessão de streaming.

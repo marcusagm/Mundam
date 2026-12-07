@@ -227,6 +227,7 @@ pub fn run() {
             delivery::tauri::commands::settings::get_setting,
             delivery::tauri::commands::settings::set_setting,
             delivery::tauri::commands::queries::get_streaming_token,
+            delivery::tauri::commands::streaming::get_streaming_address,
             delivery::tauri::commands::streaming::needs_transcoding,
             delivery::tauri::commands::streaming::is_native_format,
             delivery::tauri::commands::streaming::get_stream_url,

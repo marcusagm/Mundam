@@ -3652,6 +3652,8 @@ dependencies = [
  "mundam-runtime-transport",
  "notify",
  "objc2",
+ "objc2-core-foundation",
+ "objc2-security",
  "palette",
  "pdfium-render",
  "percent-encoding",

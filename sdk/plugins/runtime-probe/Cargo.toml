@@ -7,6 +7,7 @@ publish = false
 
 [features]
 windows-boundary = []
+macos-boundary = ["component-proof"]
 component-proof = ["dep:wasmtime"]
 
 [dependencies]
@@ -29,8 +30,18 @@ wat = "=1.228.0"
 [target.'cfg(windows)'.dev-dependencies]
 windows-sys = { version = "0.61.2", features = ["Win32_Networking_WinSock", "Win32_Security_Authorization", "Win32_Security_Isolation", "Win32_System_Pipes", "Win32_System_WindowsProgramming"] }
 
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+libc = "0.2"
+tokio = { version = "=1.49.0", features = ["net"] }
+
 [[test]]
 name = "windows_boundary"
 path = "tests/windows_boundary/main.rs"
 harness = false
 required-features = ["windows-boundary"]
+
+[[test]]
+name = "macos_boundary"
+path = "tests/macos_boundary/main.rs"
+harness = false
+required-features = ["macos-boundary"]

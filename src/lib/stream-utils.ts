@@ -7,15 +7,13 @@
 import { invokeCommand as invoke } from './api';
 import { formatActions } from '../core/store/formatStore';
 import {
-    HLS_SERVER_URL,
+    getStreamingAddress,
     getHlsPlaylistUrl,
     getStreamingToken,
     type VideoProbeResult
 } from './hls-player';
 import { getAssetUrl } from '../core/utils/assetUrl';
 import { detectPlatform } from '../core/input/utils/platform';
-
-export { HLS_SERVER_URL };
 
 // Re-export HLS utilities for convenience
 export {
@@ -133,8 +131,30 @@ export function isNativeFormat(path: string): boolean {
  */
 function getNativeMediaUrl(assetId: string): string {
     if (detectPlatform() !== 'linux') return getAssetUrl(assetId);
+    const address = getStreamingAddress();
+    if (!address) return '';
     const token = encodeURIComponent(getStreamingToken());
-    return `${HLS_SERVER_URL}/stream/${encodeURIComponent(assetId)}?token=${token}`;
+    return `${address}/stream/${encodeURIComponent(assetId)}?token=${token}`;
+}
+
+/**
+ * Builds a live playlist URL using the current desktop listener.
+ *
+ * @param assetId - Catalog identifier.
+ * @param quality - Requested transcoding quality.
+ * @param mode - Video or audio rendering mode for the live endpoint.
+ * @returns The playlist URL or an empty string when streaming is unavailable.
+ */
+function getLinearHlsUrl(
+    assetId: string,
+    quality: TranscodeQuality,
+    mode: 'audio' | 'live'
+): string {
+    const address = getStreamingAddress();
+    if (!address) return '';
+    const token = getStreamingToken();
+    const tokenSuffix = token ? `&token=${token}` : '';
+    return `${address}/hls-live/${assetId}/index.m3u8?quality=${quality}&mode=${mode}${tokenSuffix}`;
 }
 
 /**
@@ -146,9 +166,7 @@ export function getAudioUrl(
     quality: TranscodeQuality = 'standard'
 ): string {
     if (needsLinearAudio(path)) {
-        // Linear HLS (Live/Async)
-        const tokenSuffix = getStreamingToken() ? `&token=${getStreamingToken()}` : '';
-        return `${HLS_SERVER_URL}/hls-live/${assetId}/index.m3u8?quality=${quality}&mode=audio${tokenSuffix}`;
+        return getLinearHlsUrl(assetId, quality, 'audio');
     }
 
     if (needsStandardHlsAudio(path)) {
@@ -181,9 +199,7 @@ export function getVideoUrl(
     probe?: VideoProbeResult | null
 ): string {
     if (requiresLinearHls(path, probe)) {
-        // Linear HLS (Live) - e.g. SWF or MJPEG
-        const tokenSuffix = getStreamingToken() ? `&token=${getStreamingToken()}` : '';
-        return `${HLS_SERVER_URL}/hls-live/${assetId}/index.m3u8?quality=${quality}&mode=live${tokenSuffix}`;
+        return getLinearHlsUrl(assetId, quality, 'live');
     }
 
     if (requiresStandardHls(path, probe)) {

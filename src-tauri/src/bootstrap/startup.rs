@@ -200,6 +200,7 @@ mod shutdown_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::delivery::tauri::TEST_LOCAL_APP_URL;
 
     #[test]
     fn startup_state_is_available_before_setup() -> Result<(), Box<dyn std::error::Error>> {
@@ -215,7 +216,7 @@ mod tests {
                 cmd: "get_startup_state".into(),
                 callback: tauri::ipc::CallbackFn(0),
                 error: tauri::ipc::CallbackFn(1),
-                url: "http://tauri.localhost".parse()?,
+                url: TEST_LOCAL_APP_URL.parse()?,
                 body: tauri::ipc::InvokeBody::Json(serde_json::json!({})),
                 headers: Default::default(),
                 invoke_key: tauri::test::INVOKE_KEY.into(),

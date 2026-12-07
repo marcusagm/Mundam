@@ -1,10 +1,15 @@
-import { afterEach, beforeEach, describe, it, expect, vi } from 'vitest';
+import { afterEach, beforeAll, beforeEach, describe, it, expect, vi } from 'vitest';
 import { getVideoUrl, getAudioUrl } from './stream-utils';
 import { getAssetUrl } from '../core/utils/assetUrl';
 import { setPlatformForTesting } from '../core/input/utils/platform';
-import { initStreamingToken, isHlsUrl } from './hls-player';
+import { initStreamingToken, isHlsServerAvailable, isHlsUrl, probeVideo } from './hls-player';
 
-vi.mock('./api', () => ({ invokeCommand: vi.fn().mockResolvedValue('test-session-token') }));
+vi.mock('./api', () => ({
+    invokeCommand: vi.fn(async (command: string) =>
+        command === 'get_streaming_address' ? 'http://127.0.0.1:49152' : 'test-session-token'
+    )
+}));
+beforeAll(() => initStreamingToken());
 afterEach(() => setPlatformForTesting(null));
 vi.mock('../core/store/formatStore', () => {
     const strategyMap: Record<string, string> = {
@@ -42,14 +47,16 @@ describe('stream-utils URL generation', () => {
             const path = '/Movies/test_video.mkv';
             const assetId = '12345';
             const url = getVideoUrl(assetId, path, 'standard');
-            expect(url).toContain(`/playlist/${assetId}/playlist.m3u8`);
+            expect(url).toBe(
+                `http://127.0.0.1:49152/playlist/${assetId}/playlist.m3u8?quality=standard&token=test-session-token`
+            );
         });
 
         it('should return linear HLS URL for live transcoding videos (SWF)', () => {
             const path = '/Movies/test_video.swf';
             const assetId = '12345';
             const url = getVideoUrl(assetId, path, 'high');
-            expect(url).toContain('/hls-live/');
+            expect(url).toContain('http://127.0.0.1:49152/hls-live/');
             expect(url).toContain('mode=live');
             expect(url).toContain('quality=high');
         });
@@ -73,6 +80,26 @@ describe('stream-utils URL generation', () => {
     });
 });
 
+it('fetches health and probe from the bound loopback origin', async () => {
+    const fetchMock = vi
+        .spyOn(globalThis, 'fetch')
+        .mockResolvedValueOnce(new Response('OK'))
+        .mockResolvedValueOnce(Response.json({ is_native: true }));
+    try {
+        await expect(isHlsServerAvailable()).resolves.toBe(true);
+        await expect(probeVideo('native-id')).resolves.toEqual({ is_native: true });
+        expect(fetchMock).toHaveBeenNthCalledWith(1, 'http://127.0.0.1:49152/health', {
+            method: 'GET'
+        });
+        expect(fetchMock).toHaveBeenNthCalledWith(
+            2,
+            'http://127.0.0.1:49152/probe/native-id?_=1&token=test-session-token'
+        );
+    } finally {
+        fetchMock.mockRestore();
+    }
+});
+
 describe('native Linux media transport', () => {
     it('uses authenticated HTTP for native video and audio without changing HLS', async () => {
         setPlatformForTesting('linux');
@@ -80,13 +107,13 @@ describe('native Linux media transport', () => {
         for (const path of ['/Movies/sample.mp4', '/Movies/sample.mov']) {
             expect(isHlsUrl(getVideoUrl('native-id', path))).toBe(false);
             expect(getVideoUrl('native-id', path)).toBe(
-                'http://127.0.0.1:9876/stream/native-id?token=test-session-token'
+                'http://127.0.0.1:49152/stream/native-id?token=test-session-token'
             );
         }
         for (const path of ['/Music/sample.mp3', '/Music/sample.wav']) {
             expect(isHlsUrl(getAudioUrl('native-id', path))).toBe(false);
             expect(getAudioUrl('native-id', path)).toBe(
-                'http://127.0.0.1:9876/stream/native-id?token=test-session-token'
+                'http://127.0.0.1:49152/stream/native-id?token=test-session-token'
             );
         }
         expect(getVideoUrl('hls-id', '/Movies/sample.mkv')).toContain('/playlist/hls-id/');
