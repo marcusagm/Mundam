@@ -1,4 +1,5 @@
 //! Windows import identity at rest, bound to the current user through DPAPI.
+use super::{decode, generate, invalid_identity, ImportIdentity};
 use crate::core::{AppError, AppResult};
 use std::{
     fs::File,
@@ -6,7 +7,6 @@ use std::{
     path::Path,
     ptr,
 };
-use tokio_rustls::rustls::pki_types::{CertificateDer, PrivatePkcs8KeyDer};
 use windows_sys::Win32::{
     Foundation::LocalFree,
     Security::Cryptography::{
@@ -14,11 +14,6 @@ use windows_sys::Win32::{
     },
 };
 use zeroize::{Zeroize, Zeroizing};
-
-pub(crate) struct ImportIdentity {
-    pub certificate: CertificateDer<'static>,
-    pub private_key: PrivatePkcs8KeyDer<'static>,
-}
 
 const MAX_PROTECTED_BYTES: u64 = 16 * 1024;
 
@@ -31,25 +26,13 @@ pub(crate) fn load_or_create(directory: &Path) -> AppResult<ImportIdentity> {
         Err(AppError::Io(error)) if error.kind() == ErrorKind::NotFound => {}
         Err(error) => return Err(error),
     }
-    let generated = rcgen::generate_simple_self_signed(vec!["127.0.0.1".into()])
-        .map_err(|_| AppError::Internal("Could not generate the import TLS identity".into()))?;
-    let certificate = generated.cert.der();
-    let private_key = Zeroizing::new(generated.key_pair.serialize_der());
-    let mut serialized = Zeroizing::new(Vec::new());
-    serialized.extend_from_slice(b"MUI1");
-    let length = (certificate.as_ref().len() as u32).to_be_bytes();
-    serialized.extend_from_slice(&length);
-    serialized.extend_from_slice(certificate.as_ref());
-    serialized.extend_from_slice(&private_key);
+    let (identity, serialized) = generate()?;
     let protected = crypt(&serialized, true)?;
     let mut temporary = tempfile::NamedTempFile::new_in(directory)?;
     temporary.write_all(&protected)?;
     temporary.as_file().sync_all()?;
     match temporary.persist_noclobber(&path) {
-        Ok(_) => Ok(ImportIdentity {
-            certificate: certificate.clone(),
-            private_key: PrivatePkcs8KeyDer::from(private_key.to_vec()),
-        }),
+        Ok(_) => Ok(identity),
         Err(error) if error.error.kind() == ErrorKind::AlreadyExists => read(&path),
         Err(error) => Err(error.error.into()),
     }
@@ -64,19 +47,7 @@ fn read(path: &Path) -> AppResult<ImportIdentity> {
         return Err(invalid_identity());
     }
     let data = crypt(&protected, false)?;
-    let payload = data.strip_prefix(b"MUI1").ok_or_else(invalid_identity)?;
-    let (length, payload) = payload.split_at_checked(4).ok_or_else(invalid_identity)?;
-    let length = u32::from_be_bytes(length.try_into().map_err(|_| invalid_identity())?) as usize;
-    let (certificate, private_key) = payload
-        .split_at_checked(length)
-        .ok_or_else(invalid_identity)?;
-    if certificate.is_empty() || private_key.is_empty() {
-        return Err(invalid_identity());
-    }
-    Ok(ImportIdentity {
-        certificate: CertificateDer::from(certificate.to_vec()),
-        private_key: PrivatePkcs8KeyDer::from(private_key.to_vec()),
-    })
+    decode(&data)
 }
 
 fn crypt(input: &[u8], protect: bool) -> AppResult<Zeroizing<Vec<u8>>> {
@@ -127,10 +98,6 @@ fn crypt(input: &[u8], protect: bool) -> AppResult<Zeroizing<Vec<u8>>> {
         LocalFree(output.pbData.cast());
     }
     Ok(result)
-}
-
-fn invalid_identity() -> AppError {
-    AppError::ValidationFailed("The local import identity could not be opened".into())
 }
 
 #[cfg(test)]

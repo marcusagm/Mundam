@@ -31,15 +31,22 @@ function connect() {
         const request = waiting;
         waiting = undefined;
         clearTimeout(request.timeout);
+        if (response.status === 401) controls.folder.replaceChildren();
         if (response.error) request.reject(new Error(`Ponte: ${response.error}`));
         else request.resolve(response.data);
     });
     connection.onDisconnect.addListener(() => {
-        // Chromium requires lastError to be read in the disconnect callback.
-        void runtime.runtime.lastError;
+        const detail = runtime.runtime.lastError?.message ?? connection.error?.message;
         if (connection !== port) return;
         port = undefined;
-        failPending(new Error('Ponte desconectada. Verifique o registro do host e tente retomar.'));
+        const reason = detail?.replace(/\s+/g, ' ').trim().slice(0, 240);
+        failPending(
+            new Error(
+                reason
+                    ? `Ponte desconectada (${reason}).`
+                    : 'Ponte desconectada. Verifique o registro do host e tente retomar.'
+            )
+        );
     });
     return connection;
 }

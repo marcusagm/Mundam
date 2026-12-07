@@ -35,6 +35,8 @@ pub(in crate::infra::database) async fn preparation_destination(
     let mut snapshot = pool.begin().await?;
     authorization::revalidate_folder(&mut snapshot, authority, folder_id, has_tags).await?;
     let folder = records::destination(&mut snapshot, folder_id).await?;
+    #[cfg(target_os = "macos")]
+    ImportDirectories::verify_destination(&folder.path, &folder.identity).await?;
     snapshot.commit().await?;
     Ok(ImportPreparationDestination {
         path: folder.path,

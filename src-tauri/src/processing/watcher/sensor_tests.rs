@@ -54,13 +54,18 @@ async fn native_events_stop_and_late_watch_and_reconcile_are_rejected() -> AppRe
     use crate::core::library::RootObservation;
 
     let directory = tempfile::tempdir()?;
+    // FSEvents reports the physical path even when TMPDIR uses the /var symlink.
+    #[cfg(target_os = "macos")]
+    let watched_path = tokio::fs::canonicalize(directory.path()).await?;
+    #[cfg(not(target_os = "macos"))]
+    let watched_path = directory.path().to_path_buf();
     let event_bus = Arc::new(TokioEventBus::new());
     let mut receiver = event_bus.subscribe();
     let watcher = WatcherService::new(event_bus, CancellationToken::new());
-    watcher.watch(directory.path().to_path_buf()).await?;
+    watcher.watch(watched_path.clone()).await?;
     // Boot/manual setup and reconciliation can both request the same native root.
-    watcher.watch(directory.path().to_path_buf()).await?;
-    let file = directory.path().join("observed.txt");
+    watcher.watch(watched_path.clone()).await?;
+    let file = watched_path.join("observed.txt");
     tokio::fs::write(&file, b"before shutdown").await?;
     tokio::time::timeout(Duration::from_secs(8), async {
         loop {
@@ -83,13 +88,11 @@ async fn native_events_stop_and_late_watch_and_reconcile_are_rejected() -> AppRe
             .is_err()
     );
     assert!(matches!(
-        watcher.watch(directory.path().to_path_buf()).await,
+        watcher.watch(watched_path.clone()).await,
         Err(AppError::Cancelled)
     ));
     assert!(matches!(
-        watcher
-            .reconcile(vec![directory.path().to_path_buf()])
-            .await,
+        watcher.reconcile(vec![watched_path]).await,
         Err(AppError::Cancelled)
     ));
     let state = watcher.state.lock().await;

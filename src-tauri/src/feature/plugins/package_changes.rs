@@ -12,10 +12,11 @@ use mundam_plugin_sdk::Version;
 use std::cmp::Ordering;
 
 impl PluginService {
-    /// Plans a new installation or a forward update from a locally selected package.
+    /// Previews a locally selected package and plans a change when the host supports it.
     ///
     /// # Errors
-    /// Rejects invalid packages, a different publisher, and non-increasing SemVer.
+    /// Rejects invalid packages, a different publisher, and non-increasing SemVer
+    /// for compatible updates.
     pub async fn review_package_change(&self, bytes: Vec<u8>) -> AppResult<PluginPackageChange> {
         let preview = self.preview(bytes).await?;
         let Some(current) = self.registry.current_package(&preview.plugin_id).await? else {
@@ -31,6 +32,12 @@ impl PluginService {
             });
         }
         check_replacement(&preview, &current, PluginReplacementKind::Update)?;
+        if !preview.compatible {
+            return Ok(PluginPackageChange {
+                preview,
+                replacement: None,
+            });
+        }
         let installed = self.preview(current.bytes.clone()).await?;
         let replacement = describe_change(
             PluginReplacementKind::Update,
@@ -148,6 +155,10 @@ fn check_replacement(
         return Err(AppError::Forbidden(
             "The plugin publisher does not match the installed package".into(),
         ));
+    }
+    // An incompatible candidate can be displayed in review without planning a version change.
+    if !candidate.compatible {
+        return Ok(());
     }
     let candidate_version = Version::parse(&candidate.version)
         .map_err(|_| AppError::ValidationFailed("Invalid candidate plugin version".into()))?;

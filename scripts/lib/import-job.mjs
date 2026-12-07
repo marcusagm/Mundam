@@ -35,7 +35,7 @@ export async function prepareJob({ paths, folderId, tagIds, sourceUrl, profile }
         const path = resolve(file);
         const fileName = basename(path);
         if (extname(fileName).toLowerCase() !== '.png')
-            throw new Error('The Windows pilot imports PNG files.');
+            throw new Error('The reference client imports PNG files.');
         const bytes = await readBounded(path, maxItemBytes);
         if (!bytes.subarray(0, pngSignature.length).equals(pngSignature))
             throw new Error('A selected file has no PNG signature.');

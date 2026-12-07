@@ -2,6 +2,8 @@
 mod materialization;
 mod parts;
 mod publication;
+#[cfg(test)]
+mod tests;
 mod volume_preparation;
 
 use crate::core::{
@@ -14,7 +16,7 @@ use crate::core::{
 use chrono::{DateTime, Utc};
 use sqlx::{
     sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, SqliteSynchronous},
-    SqliteConnection, SqlitePool,
+    Connection, SqliteConnection, SqlitePool,
 };
 use std::{path::Path, time::Duration};
 
@@ -30,6 +32,17 @@ pub(crate) const DATABASE_NAME: &str = "import-staging.sqlite";
 #[derive(Clone)]
 pub struct SqliteImportStaging(SqlitePool);
 
+fn staging_pool_options() -> SqlitePoolOptions {
+    SqlitePoolOptions::new()
+        .max_connections(3)
+        .before_acquire(|connection, _| {
+            Box::pin(async move {
+                // SQLite can roll back on SQLITE_FULL before SQLx updates its transaction depth.
+                Ok(!connection.is_in_transaction())
+            })
+        })
+}
+
 impl SqliteImportStaging {
     /// Opens staging and removes expired part contents before the listener starts.
     ///
@@ -43,10 +56,7 @@ impl SqliteImportStaging {
             .synchronous(SqliteSynchronous::Full)
             .foreign_keys(true)
             .busy_timeout(Duration::from_secs(3));
-        let pool = SqlitePoolOptions::new()
-            .max_connections(3)
-            .connect_with(settings)
-            .await?;
+        let pool = staging_pool_options().connect_with(settings).await?;
         sqlx::raw_sql(include_str!("import_staging/schema.sql"))
             .execute(&pool)
             .await?;

@@ -12,10 +12,11 @@ import {
     startServer
 } from './lib/import-transport-probe.mjs';
 
-test('pairs and reads the catalog over pinned HTTPS and drains on shutdown', async context => {
+test('pairs over pinned HTTPS, isolates catalogs and drains on shutdown', async context => {
     const executable = buildProbe('import_https');
     const directory = await mkdtemp(join(tmpdir(), 'mundam-https-'));
     const database = join(directory, 'catalog.sqlite');
+    const otherDatabase = join(directory, 'other-catalog.sqlite');
     let server;
     context.after(async () => {
         await server?.stop();
@@ -23,6 +24,9 @@ test('pairs and reads the catalog over pinned HTTPS and drains on shutdown', asy
             database,
             database + '-wal',
             database + '-shm',
+            otherDatabase,
+            otherDatabase + '-wal',
+            otherDatabase + '-shm',
             join(directory, 'test-key.pem')
         ]) {
             await rm(file, { force: true });
@@ -85,6 +89,15 @@ test('pairs and reads the catalog over pinned HTTPS and drains on shutdown', asy
     }
     server = await startServer(executable, database, identity, true);
     assert.equal((await request('/v1/folders', { token })).status, 200);
+    await server.shutdown();
+    server = undefined;
+
+    // Holding the TLS identity constant isolates the catalog check.
+    server = await startServer(executable, otherDatabase, identity, true);
+    assert.equal(server.readyData.serverKey, identity.pin);
+    const otherCatalog = await request('/v1/folders', { token });
+    assert.equal(otherCatalog.status, 401);
+    assert.equal(otherCatalog.data.error.code, 'UNAUTHORIZED');
     await server.shutdown();
     server = undefined;
 

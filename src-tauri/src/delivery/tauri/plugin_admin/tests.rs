@@ -3,7 +3,7 @@
 use super::*;
 use crate::{
     bootstrap::AppDirectories,
-    delivery::tauri::{admission::IpcAdmission, commands::plugins::*},
+    delivery::tauri::{admission::IpcAdmission, commands::plugins::*, TEST_LOCAL_APP_URL},
     infra::database::manager::DbManager,
 };
 use mundam_plugin_sdk::package::{sign_package, signing_key_fingerprint};
@@ -13,7 +13,10 @@ use tauri_plugin_fs::FsExt;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
-fn signed_fixture(version: &str) -> Result<(PublisherAnchor, Vec<u8>), Box<dyn std::error::Error>> {
+fn signed_fixture(
+    version: &str,
+    api_range: &str,
+) -> Result<(PublisherAnchor, Vec<u8>), Box<dyn std::error::Error>> {
     let mut key = vec![
         0x30, 0x2e, 0x02, 0x01, 0x00, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x04, 0x22, 0x04,
         0x20,
@@ -25,6 +28,7 @@ fn signed_fixture(version: &str) -> Result<(PublisherAnchor, Vec<u8>), Box<dyn s
         include_bytes!("../../../../../sdk/plugins/v1/examples/reference-review/assets/review.png");
     let mut declaration: Value = serde_json::from_slice(manifest)?;
     declaration["version"] = json!(version);
+    declaration["engines"]["mundamApi"] = json!(api_range);
     let bytes = sign_package(&serde_json::to_vec(&declaration)?, icon, &key)?;
     Ok((
         PublisherAnchor {
@@ -40,7 +44,7 @@ async fn review_consumes_only_the_snapshot_selected_and_expires() -> TestResult 
     let profile = tempfile::tempdir()?;
     let admin = DesktopPluginAdmin::default();
     let service = admin.service(profile.path()).await?;
-    let (publisher, bytes) = signed_fixture("1.0.0")?;
+    let (publisher, bytes) = signed_fixture("1.0.0", ">=1.0.0 <2.0.0")?;
     service.trust_publisher(publisher).await?;
 
     let (_, ticket) = admin.review(service, bytes.clone()).await?;
@@ -68,6 +72,12 @@ async fn review_consumes_only_the_snapshot_selected_and_expires() -> TestResult 
     tokio::fs::write(&selected, b"replaced after review").await?;
     assert!(!admin.install(service, ticket).await?.enabled);
     assert!(admin.install(service, ticket).await.is_err());
+    let (_, incompatible) = signed_fixture("1.0.0", ">=2.0.0 <3.0.0")?;
+    let (review, ticket, needs_trust) = admin.review_selected(service, incompatible).await?;
+    assert!(!review.preview.compatible);
+    assert!(review.replacement.is_none());
+    assert!(ticket.is_none());
+    assert!(!needs_trust);
     let plugin_id = "org.example.reference-review";
     let (activation, ..) = admin
         .review_activation(service, "catalog-a".into(), plugin_id)
@@ -103,7 +113,7 @@ fn invoke(window: &WebviewWindow<MockRuntime>, command: &str, body: Value) -> Re
             cmd: command.into(),
             callback: tauri::ipc::CallbackFn(0),
             error: tauri::ipc::CallbackFn(1),
-            url: "http://tauri.localhost"
+            url: TEST_LOCAL_APP_URL
                 .parse()
                 .map_err(|_| json!("invalid URL"))?,
             body: tauri::ipc::InvokeBody::Json(body),
@@ -244,7 +254,7 @@ fn settings_ipc_uses_the_managed_profile_for_trust_and_revocation() -> TestResul
     )
     .is_err());
     let admin = app.state::<DesktopPluginAdmin>();
-    let (publisher, bytes) = signed_fixture("1.0.0")?;
+    let (publisher, bytes) = signed_fixture("1.0.0", ">=1.0.0 <2.0.0")?;
     let ticket = tauri::async_runtime::block_on(async {
         let service = admin.service(path).await?;
         let mut invalid = bytes.clone();
@@ -368,7 +378,7 @@ fn settings_ipc_uses_the_managed_profile_for_trust_and_revocation() -> TestResul
         call("list_plugin_settings", json!({}))?["installed"][0]["approved"],
         false
     );
-    let (_, update) = signed_fixture("1.1.0")?;
+    let (_, update) = signed_fixture("1.1.0", ">=1.0.0 <2.0.0")?;
     let reviewed = tauri::async_runtime::block_on(async {
         let service = admin.service(path).await?;
         let (_, ticket) = admin.review(service, update).await?;

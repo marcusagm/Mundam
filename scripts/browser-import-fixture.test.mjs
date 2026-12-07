@@ -56,3 +56,114 @@ test('browser popup opens the import form in a tab with the existing permissions
         assert.equal(status.textContent, '');
     }
 });
+
+test('the import form shows the browser reason when the native host disconnects', async () => {
+    const app = await readFixture('fixture.js');
+    for (const [runtime, reason] of [
+        ['chrome', 'Specified native messaging host not found.'],
+        ['browser', 'Native host has exited.']
+    ]) {
+        const elements = new Map();
+        let disconnect;
+        const native = {
+            onMessage: { addListener() {} },
+            onDisconnect: {
+                addListener(handler) {
+                    disconnect = handler;
+                }
+            },
+            postMessage() {
+                queueMicrotask(disconnect);
+            }
+        };
+        if (runtime === 'browser') native.error = { message: reason };
+        runInNewContext(app, {
+            [runtime]: {
+                runtime: {
+                    connectNative: () => native,
+                    lastError: runtime === 'chrome' ? { message: reason } : undefined
+                }
+            },
+            crypto: { randomUUID: () => 'test-id' },
+            clearTimeout,
+            setTimeout,
+            document: {
+                getElementById(id) {
+                    const element = {
+                        value: '',
+                        options: [],
+                        textContent: '',
+                        addEventListener() {}
+                    };
+                    elements.set(id, element);
+                    return element;
+                }
+            }
+        });
+        await new Promise(resolve => setImmediate(resolve));
+        assert.equal(elements.get('status').textContent, `Ponte desconectada (${reason}).`);
+    }
+});
+
+test('the import form removes granted folders when a saved job is refused after revocation', async () => {
+    const app = await readFixture('fixture.js');
+    const elements = new Map();
+    let receive;
+    const responses = {
+        capabilities: { data: { publicationAvailable: true, mediaTypes: ['image/png'] } },
+        folders: { data: { items: [{ name: 'Granted root', id: 'root' }] } },
+        admit: { status: 401, error: 'UNAUTHORIZED' }
+    };
+    const port = {
+        onMessage: { addListener: handler => (receive = handler) },
+        onDisconnect: { addListener() {} },
+        postMessage({ id, op }) {
+            queueMicrotask(() => receive({ version: 1, id, ...responses[op] }));
+        }
+    };
+    runInNewContext(app, {
+        browser: {
+            runtime: { connectNative: () => port },
+            storage: {
+                local: {
+                    get: async key => ({ [key]: { createdAt: Date.now(), manifest: {} } })
+                }
+            }
+        },
+        crypto: { randomUUID: () => 'test-id' },
+        document: {
+            getElementById(id) {
+                const element = {
+                    options: [],
+                    get value() {
+                        return this.options[0]?.value ?? '';
+                    },
+                    replaceChildren(...children) {
+                        this.options = children;
+                    },
+                    addEventListener(event, handler) {
+                        this[event] = handler;
+                    }
+                };
+                elements.set(id, element);
+                return element;
+            }
+        },
+        Option: class {
+            constructor(_name, value) {
+                this.value = value;
+            }
+        },
+        clearTimeout,
+        setTimeout
+    });
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(elements.get('folder').value, 'root');
+    assert.equal(elements.get('import').disabled, false);
+
+    elements.get('resume').click();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(elements.get('folder').options.length, 0);
+    assert.equal(elements.get('import').disabled, true);
+    assert.equal(elements.get('status').textContent, 'Ponte: UNAUTHORIZED');
+});

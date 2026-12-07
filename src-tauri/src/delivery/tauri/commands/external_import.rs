@@ -26,7 +26,7 @@ pub async fn get_external_import_status(
     service: State<'_, DesktopImportService>,
 ) -> AppResult<ExternalImportStatus> {
     Ok(ExternalImportStatus {
-        available: cfg!(windows),
+        available: DesktopImportService::AVAILABLE,
         endpoint: service.endpoint().await,
     })
 }

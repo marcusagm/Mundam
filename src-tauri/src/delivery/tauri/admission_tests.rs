@@ -1,5 +1,6 @@
 use super::*;
 use crate::core::error::AppResult;
+use crate::delivery::tauri::TEST_LOCAL_APP_URL;
 use serde_json::{json, Value};
 use std::{
     sync::atomic::{AtomicBool, Ordering},
@@ -64,7 +65,7 @@ fn invoke(
             cmd: command.into(),
             callback: tauri::ipc::CallbackFn(0),
             error: tauri::ipc::CallbackFn(1),
-            url: "http://tauri.localhost"
+            url: TEST_LOCAL_APP_URL
                 .parse()
                 .map_err(|error| json!(format!("{error}")))?,
             body: tauri::ipc::InvokeBody::Json(body),

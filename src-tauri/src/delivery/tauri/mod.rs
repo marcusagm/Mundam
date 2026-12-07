@@ -8,3 +8,11 @@ pub mod processing;
 pub mod shutdown;
 pub mod startup;
 pub mod thumbnails;
+
+/// Origin Tauri classifies as local when exercising desktop capabilities in IPC tests.
+#[cfg(test)]
+pub(crate) const TEST_LOCAL_APP_URL: &str = if cfg!(windows) {
+    "http://tauri.localhost"
+} else {
+    "tauri://localhost"
+};

@@ -1,5 +1,9 @@
 #![cfg(feature = "component-proof")]
 
+#[cfg(windows)]
+#[path = "fixtures/webp_histogram.rs"]
+mod webp_histogram;
+
 use mundam_runtime_probe::{Outcome, PreviewRejection, supervised::run_with_preview};
 use mundam_runtime_transport::{
     COMPONENT_HEADER,
@@ -105,35 +109,13 @@ async fn histogram_frames_require_the_signed_mode_and_exact_bounded_payload() ->
 #[tokio::test]
 #[ignore = "generate the WebP histogram reference component first"]
 async fn webp_histogram_fits_the_production_lpac_budget() -> TestResult {
-    use image_webp::{ColorType, WebPEncoder};
     use mundam_runtime_probe::{preview::PreviewRead, windows::LpacHelper};
     use tokio::{sync::oneshot, time::Instant};
 
     let component = std::fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join(
         "../v1/examples/wit-preview-check/target/histogram-reference/wasm32-unknown-unknown/release/image-histogram-reference.component.wasm",
     ))?;
-    let side = 330u32;
-    let mut pixels = Vec::new();
-    let mut expected = RgbHistogram {
-        width: side,
-        height: side,
-        channels: [[0; 256]; 3],
-    };
-    let mut sample = 0x1024_0303u32;
-    for _ in 0..side * side {
-        for channel in &mut expected.channels {
-            // A repeatable, low-compression pattern forces the guest to read multiple ranges.
-            sample ^= sample << 13;
-            sample ^= sample >> 17;
-            sample ^= sample << 5;
-            let color = sample as u8;
-            pixels.push(color);
-            channel[usize::from(color)] += 1;
-        }
-    }
-    let mut preview = Vec::new();
-    WebPEncoder::new(&mut preview).encode(&pixels, side, side, ColorType::Rgb8)?;
-    assert!(preview.len() > 64 * 1024);
+    let (preview, expected) = webp_histogram::reference_preview()?;
     let mut requested = 0;
     let helper =
         LpacHelper::stage(Path::new(env!("CARGO_BIN_EXE_mundam-runtime-probe")).to_path_buf())

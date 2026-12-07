@@ -407,3 +407,90 @@ async fn stages_owned_parts_reopens_and_cancels_without_publication() -> TestRes
     database.close().await;
     Ok(())
 }
+
+#[tokio::test]
+async fn expired_upload_releases_shared_quota_and_removes_parts_on_reopen() -> TestResult {
+    use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
+
+    let directory = tempfile::tempdir()?;
+    let destination = directory.path().join("received");
+    tokio::fs::create_dir(&destination).await?;
+    let database = DbManager::new(&directory.path().join("catalog.sqlite")).await?;
+    let pool = database.pool();
+    sqlx::query("INSERT INTO folders (id, name, path) VALUES ('received', 'Received', ?)")
+        .bind(destination.to_string_lossy().as_ref())
+        .execute(pool)
+        .await?;
+    let catalog = SqliteImportDestinations(pool)
+        .preference()
+        .await?
+        .catalog_id;
+    let pairing = SqliteImportPairing::new(pool, SERVER_KEY);
+    let scopes = [ImportScope::ImportAssets];
+    let first = pair(&pairing, &catalog, &scopes).await?;
+    let second = pair(&pairing, &catalog, &scopes).await?;
+    let waiting = pair(&pairing, &catalog, &scopes).await?;
+    let staging_path = directory.path().join("staging.sqlite");
+    let reopen = || async {
+        Ok::<_, Box<dyn std::error::Error>>(router(
+            pool.clone(),
+            AUTHORITY.parse()?,
+            SERVER_KEY,
+            [20; 32],
+            Some(SqliteImportStaging::open(&staging_path).await?),
+        )?)
+    };
+    let app = reopen().await?;
+    let full_batch = json!({"folderId": "received", "items": [
+        {"itemId": "image", "fileName": "image.png", "byteLength": 16 * 1024 * 1024},
+        {"itemId": "second", "fileName": "second.png", "byteLength": 16 * 1024 * 1024}
+    ]});
+    let (status, expiring) = admit(&app, &first.bearer, "expiring", &full_batch).await?;
+    assert_eq!(status, 201);
+    let batch = expiring["batchId"].as_str().ok_or("Missing batch ID")?;
+    let receipt = expiring["receiptPath"].as_str().ok_or("Missing receipt")?;
+    assert_eq!(
+        part(&app, &first.bearer, batch, 0, &vec![0; PART_BYTES], None).await?,
+        204
+    );
+    for (client, key) in [(&first, "keep"), (&second, "one"), (&second, "two")] {
+        assert_eq!(admit(&app, &client.bearer, key, &full_batch).await?.0, 201);
+    }
+    let (status, rejected) = admit(&app, &waiting.bearer, "next", &full_batch).await?;
+    assert_eq!(status, 429);
+    assert_eq!(
+        rejected["error"],
+        json!({"code": "STAGING_QUOTA_EXCEEDED", "retryable": true})
+    );
+    drop(app);
+
+    // Advance only this disposable receipt past its upload deadline.
+    let staging = SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect_with(SqliteConnectOptions::new().filename(&staging_path))
+        .await?;
+    let part_count = || {
+        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM import_parts WHERE batch_id = ?")
+            .bind(batch)
+            .fetch_one(&staging)
+    };
+    assert_eq!(part_count().await?, 1);
+    sqlx::query("UPDATE import_batches SET expires = unixepoch() - 1 WHERE id = ?")
+        .bind(batch)
+        .execute(&staging)
+        .await?;
+    let app = reopen().await?;
+    assert_eq!(part_count().await?, 0);
+    let (status, expired) = send(&app, Method::GET, receipt, Some(&first.bearer), None).await?;
+    assert_eq!(status, 410);
+    assert_eq!(expired["error"]["code"], "IMPORT_EXPIRED");
+    assert_eq!(
+        admit(&app, &first.bearer, "expiring", &full_batch).await?.0,
+        410
+    );
+    assert_eq!(
+        admit(&app, &waiting.bearer, "next", &full_batch).await?.0,
+        201
+    );
+    Ok(())
+}

@@ -114,15 +114,16 @@ install_node_deps() {
     ok "npm dependencies installed from the lockfile"
 }
 
-# Succeeds if the file is a binary/library for the current OS (guards against files
-# committed for another platform, e.g. a macOS ffmpeg on Linux).
+# Checks the file format and, on macOS, the architecture needed by this shell.
 is_native_binary() {
     local f="$1" magic
     [ -f "$f" ] || return 1
-    magic="$(head -c 4 "$f" | od -An -tx1 | tr -d ' \n')"
     case "$(uname -s)" in
-        Linux)  [ "$magic" = "7f454c46" ] ;;
-        Darwin) case "$magic" in cffaedfe|feedfacf|cafebabe|feedface|cefaedfe) return 0 ;; *) return 1 ;; esac ;;
+        Linux)
+            magic="$(head -c 4 "$f" | od -An -tx1 | tr -d ' \n')"
+            [ "$magic" = "7f454c46" ]
+            ;;
+        Darwin) lipo "$f" -verify_arch "$(uname -m)" >/dev/null 2>&1 ;;
         *) return 1 ;;
     esac
 }
@@ -133,7 +134,7 @@ stage_tool() {
     dest="$TAURI_DIR/$dest_dir/$name"
     mkdir -p "$TAURI_DIR/$dest_dir"
     src="$(command -v "$name" || true)"
-    if [ -n "$src" ]; then
+    if [ -n "$src" ] && { [ "$(uname -s)" != Darwin ] || is_native_binary "$src"; }; then
         cp -f "$src" "$dest"
         chmod +x "$dest"
         ok "Updated $name from $src"
@@ -143,7 +144,7 @@ stage_tool() {
         ok "$name already staged in src-tauri/$dest_dir (no system copy found)"
         return 0
     fi
-    [ "$required" = required ] && die "$name not found in PATH after installation."
+    [ "$required" = required ] && die "No native $name found in PATH or staged resources."
     warn "$name not found; related features will be unavailable."
 }
 
@@ -171,16 +172,19 @@ stage_ffmpeg() {
 
 # Assimp is optional (3D model conversion). The app looks for resources/assimp/<platform>/bin/assimp.
 stage_assimp() {
-    local platform="$1" dest
+    local platform="$1" dest src
     log "Staging Assimp"
     dest="$TAURI_DIR/resources/assimp/$platform/bin/assimp"
     mkdir -p "$TAURI_DIR/resources/assimp/$platform/bin"
+    src="$(command -v assimp || true)"
     if is_native_binary "$dest"; then
         ok "assimp already staged"
-    elif have assimp; then
-        cp -f "$(command -v assimp)" "$dest"
+    elif [ -n "$src" ] && { [ "$platform" != macos ] || is_native_binary "$src"; }; then
+        cp -f "$src" "$dest"
         chmod +x "$dest"
-        ok "Staged assimp from $(command -v assimp)"
+        ok "Staged assimp from $src"
+    elif [ "$platform" = macos ] && [ -f "$dest" ]; then
+        die "Staged Assimp does not support $(uname -m). Install a native Assimp or remove $dest before bundling."
     else
         warn "assimp CLI not found; 3D model previews (OBJ/FBX/DAE...) will be unavailable."
     fi

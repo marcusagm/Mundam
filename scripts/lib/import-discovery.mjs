@@ -1,4 +1,5 @@
 import { open } from 'node:fs/promises';
+import { homedir } from 'node:os';
 import { join } from 'node:path';
 
 /** Returns the Windows discovery file path for the current user. */
@@ -7,6 +8,20 @@ export function windowsDiscoveryPath() {
         throw new Error('Automatic discovery is currently available on Windows.');
     }
     return join(process.env.LOCALAPPDATA, 'com.marcusmaia.mundam', 'import-endpoint.json');
+}
+
+/** Locates the desktop endpoint descriptor for the reference client. */
+export function discoveryPath() {
+    if (process.platform === 'darwin') {
+        return join(
+            homedir(),
+            'Library',
+            'Application Support',
+            'com.marcusmaia.mundam',
+            'import-endpoint.json'
+        );
+    }
+    return windowsDiscoveryPath();
 }
 
 /** Parses an explicit local HTTPS endpoint without allowing another host or credentials. */
