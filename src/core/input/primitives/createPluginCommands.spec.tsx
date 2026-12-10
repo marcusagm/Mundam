@@ -11,6 +11,7 @@ import {
 } from '../../../lib/pluginPresentation';
 import { InputProvider } from '../context';
 import { shortcutStore } from '../store/shortcutStore';
+import { setPlatformForTesting } from '../utils/platform';
 import { createPluginCommands } from './createPluginCommands';
 
 vi.mock('../../../lib/api', () => ({ invokeCommand: vi.fn().mockResolvedValue(null) }));
@@ -47,85 +48,102 @@ const approved: PluginPresentation = {
     commands: [command]
 };
 
-afterEach(cleanup);
+afterEach(() => {
+    cleanup();
+    setPlatformForTesting(null);
+});
 
-it('keeps commands callable by menu, requires shortcut opt-in and respects conflicts and revocation', async () => {
-    const [presentation, setPresentation] = createSignal<PluginPresentation | undefined>(approved);
-    const navigate = vi.fn();
-    const key = pluginCommandKey(command);
-    const { unmount } = render(() => {
-        const commands = createPluginCommands(presentation, navigate);
-        return (
-            <InputProvider>
-                <PluginCommandsMenu commands={commands.available()} onRun={commands.run} />
-                <KeyboardShortcutsPanel />
-            </InputProvider>
+it.each(['windows', 'mac'] as const)(
+    'keeps plugin menus and shortcut consent working on %s',
+    async platform => {
+        setPlatformForTesting(platform);
+        const [presentation, setPresentation] = createSignal<PluginPresentation | undefined>(
+            approved
         );
-    });
-    const row = () =>
-        within(
-            screen
-                .getByText('Open guide · Command check', { selector: '.shortcut-name' })
-                .closest<HTMLElement>('.shortcut-row')!
+        const navigate = vi.fn();
+        const key = pluginCommandKey(command);
+        const { unmount } = render(() => {
+            const commands = createPluginCommands(presentation, navigate);
+            return (
+                <InputProvider>
+                    <PluginCommandsMenu commands={commands.available()} onRun={commands.run} />
+                    <KeyboardShortcutsPanel />
+                </InputProvider>
+            );
+        });
+        const row = () =>
+            within(
+                screen
+                    .getByText('Open guide · Command check', { selector: '.shortcut-name' })
+                    .closest<HTMLElement>('.shortcut-row')!
+            );
+        const pressSuggestion = () => {
+            const event = {
+                key: 'J',
+                code: 'KeyJ',
+                ctrlKey: platform === 'windows',
+                metaKey: platform === 'mac',
+                shiftKey: true
+            };
+            fireEvent.keyDown(document.body, event);
+            fireEvent.keyUp(document.body, event);
+        };
+        expect(row().getByText('Unassigned')).toBeTruthy();
+        pressSuggestion();
+        expect(navigate).not.toHaveBeenCalled();
+
+        fireEvent.click(screen.getByRole('button', { name: 'Plugin commands' }));
+        fireEvent.click(
+            await screen.findByRole('menuitem', { name: 'Open guide · Command check' })
         );
-    const pressSuggestion = () => {
-        const event = { key: 'J', code: 'KeyJ', ctrlKey: true, shiftKey: true };
-        fireEvent.keyDown(document.body, event);
-        fireEvent.keyUp(document.body, event);
-    };
-    expect(row().getByText('Unassigned')).toBeTruthy();
-    pressSuggestion();
-    expect(navigate).not.toHaveBeenCalled();
+        expect(navigate).toHaveBeenCalledExactlyOnceWith('plugin:org.example.command-test:guide');
 
-    fireEvent.click(screen.getByRole('button', { name: 'Plugin commands' }));
-    fireEvent.click(await screen.findByRole('menuitem', { name: 'Open guide · Command check' }));
-    expect(navigate).toHaveBeenCalledExactlyOnceWith('plugin:org.example.command-test:guide');
+        const blocker = shortcutStore.register({
+            name: 'Existing binding',
+            keys: 'Mod+Shift+KeyJ',
+            scope: 'global'
+        });
+        try {
+            fireEvent.click(row().getByRole('button', { name: /Use suggested/ }));
+            expect(row().getByText(/Conflicts with: Existing binding/)).toBeTruthy();
+            expect(shortcutStore.getById(key)?.keys).toBe('');
+            fireEvent.click(row().getByTitle('Cancel'));
+        } finally {
+            shortcutStore.unregister(blocker);
+        }
 
-    const blocker = shortcutStore.register({
-        name: 'Existing binding',
-        keys: 'Mod+Shift+KeyJ',
-        scope: 'global'
-    });
-    try {
         fireEvent.click(row().getByRole('button', { name: /Use suggested/ }));
-        expect(row().getByText(/Conflicts with: Existing binding/)).toBeTruthy();
-        expect(shortcutStore.getById(key)?.keys).toBe('');
-        fireEvent.click(row().getByTitle('Cancel'));
-    } finally {
-        shortcutStore.unregister(blocker);
-    }
-
-    fireEvent.click(row().getByRole('button', { name: /Use suggested/ }));
-    expect(invokeCommand).toHaveBeenCalledWith(
-        'set_setting',
-        expect.objectContaining({
-            value: expect.objectContaining({ [`id:${key}`]: 'Mod+Shift+KeyJ' })
-        })
-    );
-    pressSuggestion();
-    expect(navigate).toHaveBeenCalledTimes(2);
-    const returnedBlocker = shortcutStore.register({
-        name: 'Existing binding',
-        keys: 'Mod+Shift+KeyJ',
-        scope: 'global'
-    });
-    try {
-        expect(row().getByText(/Shortcut inactive/)).toBeTruthy();
+        expect(invokeCommand).toHaveBeenCalledWith(
+            'set_setting',
+            expect.objectContaining({
+                value: expect.objectContaining({ [`id:${key}`]: 'Mod+Shift+KeyJ' })
+            })
+        );
         pressSuggestion();
         expect(navigate).toHaveBeenCalledTimes(2);
-    } finally {
-        shortcutStore.unregister(returnedBlocker);
-    }
-    setPresentation(undefined);
-    expect(screen.queryByRole('button', { name: 'Plugin commands' })).toBeNull();
-    expect(shortcutStore.getById(key)).toBeUndefined();
-    pressSuggestion();
-    expect(navigate).toHaveBeenCalledTimes(2);
+        const returnedBlocker = shortcutStore.register({
+            name: 'Existing binding',
+            keys: 'Mod+Shift+KeyJ',
+            scope: 'global'
+        });
+        try {
+            expect(row().getByText(/Shortcut inactive/)).toBeTruthy();
+            pressSuggestion();
+            expect(navigate).toHaveBeenCalledTimes(2);
+        } finally {
+            shortcutStore.unregister(returnedBlocker);
+        }
+        setPresentation(undefined);
+        expect(screen.queryByRole('button', { name: 'Plugin commands' })).toBeNull();
+        expect(shortcutStore.getById(key)).toBeUndefined();
+        pressSuggestion();
+        expect(navigate).toHaveBeenCalledTimes(2);
 
-    setPresentation({ ...approved, commands: [{ ...command, title: 'Renamed guide' }] });
-    expect(shortcutStore.getById(key)?.keys).toBeTruthy();
-    pressSuggestion();
-    expect(navigate).toHaveBeenCalledTimes(3);
-    shortcutStore.resetToDefault(key);
-    unmount();
-});
+        setPresentation({ ...approved, commands: [{ ...command, title: 'Renamed guide' }] });
+        expect(shortcutStore.getById(key)?.keys).toBeTruthy();
+        pressSuggestion();
+        expect(navigate).toHaveBeenCalledTimes(3);
+        shortcutStore.resetToDefault(key);
+        unmount();
+    }
+);

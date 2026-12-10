@@ -26,8 +26,11 @@ use tokio::{
 mod webp_histogram;
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
-type Launcher =
-    fn(&Path, &[&OsStr]) -> io::Result<(super::spawn::FixtureProcess, tokio::net::UnixStream)>;
+type Launcher<'a> =
+    &'a dyn Fn(
+        &Path,
+        &[&OsStr],
+    ) -> io::Result<(super::spawn::FixtureProcess, tokio::net::UnixStream)>;
 
 const LIMIT: Duration = Duration::from_secs(5);
 const DEBUG_COMPILATION_LIMIT: Duration = Duration::from_secs(60);
@@ -111,7 +114,8 @@ fn describe(output: &mut impl Write, name: &str, result: io::Result<impl Sized>)
     }
 }
 
-async fn test_bundle(root: &Path, label: &str, binary: &Path) -> TestResult<PathBuf> {
+/// Signs a disposable native fixture with a bundle identity recognized by App Sandbox.
+pub(super) async fn test_bundle(root: &Path, label: &str, binary: &Path) -> TestResult<PathBuf> {
     let bundle = root.join(format!("{label}.app"));
     let contents = bundle.join("Contents");
     let executable = contents.join("MacOS/mundam-test");
@@ -192,8 +196,9 @@ async fn check_native(
 }
 
 async fn check_restricted(
-    launch: Launcher,
+    launch: Launcher<'_>,
     executable: &Path,
+    control_argument: &str,
     outside: &Path,
     endpoint: SocketAddr,
     sentinel: RawFd,
@@ -202,7 +207,7 @@ async fn check_restricted(
     let endpoint = endpoint.to_string();
     let sentinel = sentinel.to_string();
     let args = [
-        OsStr::new("--control"),
+        OsStr::new(control_argument),
         outside.as_os_str(),
         OsStr::new(&endpoint),
         OsStr::new(&sentinel),
@@ -244,7 +249,7 @@ async fn check_restricted(
 }
 
 async fn run_histogram(
-    launch: Launcher,
+    launch: Launcher<'_>,
     worker: &Path,
     module: &[u8],
     count: u32,
@@ -276,11 +281,15 @@ async fn run_histogram(
 }
 
 pub async fn run() -> TestResult {
-    let stateless = env::args_os().any(|arg| arg == "--stateless-experiment");
-    let launch: Launcher = if stateless {
-        super::spawn::stateless
+    let mode = env::args_os().nth(1);
+    let stateless = mode.as_deref() == Some(OsStr::new("--stateless-experiment"));
+    let direct = mode.as_deref() == Some(OsStr::new("--direct-experiment"));
+    let (launch, control_argument): (Launcher<'_>, &str) = if stateless {
+        (&super::spawn::stateless, "--control")
+    } else if direct {
+        (&super::spawn::direct, "--direct-control")
     } else {
-        super::spawn::restricted
+        (&super::spawn::restricted, "--control")
     };
     let workspace = tempfile::tempdir()?;
     let root = fs::canonicalize(workspace.path())?;
@@ -298,6 +307,9 @@ pub async fn run() -> TestResult {
     let endpoint = listener.local_addr()?;
     let current = env::current_exe()?;
     let control = test_bundle(&root, "control", &current).await?;
+    if direct {
+        super::spawn::check_rejected_identity(&control).await?;
+    }
     check_native(
         &current,
         &outside,
@@ -339,6 +351,7 @@ pub async fn run() -> TestResult {
     check_restricted(
         launch,
         restricted_control,
+        control_argument,
         &outside,
         endpoint,
         sentinel.as_raw_fd(),
@@ -349,10 +362,34 @@ pub async fn run() -> TestResult {
     eprintln!("macOS file, network, subprocess and inherited descriptor denial verified");
 
     let binary = Path::new(env!("CARGO_BIN_EXE_mundam-runtime-probe"));
-    let worker = if stateless {
-        fs::canonicalize(binary)?
+    let packaged = if direct {
+        match (
+            env::var_os("MUNDAM_MACOS_PROOF_HELPER"),
+            env::var("MUNDAM_MACOS_PROOF_CDHASH"),
+        ) {
+            (Some(executable), Ok(cdhash)) => Some((fs::canonicalize(executable)?, cdhash)),
+            (None, Err(env::VarError::NotPresent)) => None,
+            _ => {
+                return Err(
+                    "packaged helper verification requires its path and signing CDHash".into(),
+                );
+            }
+        }
     } else {
-        test_bundle(&root, "worker", binary).await?
+        None
+    };
+    let packaged_launch = |executable: &Path, arguments: &[&OsStr]| {
+        let (_, cdhash) = packaged
+            .as_ref()
+            .ok_or_else(|| io::Error::other("missing packaged helper identity"))?;
+        super::spawn::direct_verified(executable, arguments, cdhash)
+    };
+    let (worker, launch) = if let Some((worker, _)) = packaged.as_ref() {
+        (worker.clone(), &packaged_launch as Launcher<'_>)
+    } else if stateless {
+        (fs::canonicalize(binary)?, launch)
+    } else {
+        (test_bundle(&root, "worker", binary).await?, launch)
     };
     let module = fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join(
         "../v1/examples/wit-preview-check/target/histogram-reference/wasm32-unknown-unknown/release/image-histogram-reference.component.wasm",

@@ -82,12 +82,32 @@ pub struct PluginWorkerActivityScope {
 }
 
 /// Application availability independent of queued job state.
-#[derive(Clone, Copy, Serialize)]
-#[serde(rename_all = "snake_case")]
+#[derive(Clone, Copy)]
 pub enum PluginWorkerRuntime {
     Available,
+    ReferencePackage([u8; 32]),
     SafeMode,
     Unavailable,
+}
+
+impl PluginWorkerRuntime {
+    /// Identifies the runtime state displayed in Settings.
+    pub fn status(self) -> &'static str {
+        match self {
+            Self::Available | Self::ReferencePackage(_) => "available",
+            Self::SafeMode => "safe_mode",
+            Self::Unavailable => "unavailable",
+        }
+    }
+
+    /// Determines whether the runtime can admit this exact approved package.
+    pub fn allows_package(self, package_digest: &[u8; 32]) -> bool {
+        match self {
+            Self::Available => true,
+            Self::ReferencePackage(expected) => expected == *package_digest,
+            Self::SafeMode | Self::Unavailable => false,
+        }
+    }
 }
 
 /// Catalog aggregate with no asset, file or lease details.

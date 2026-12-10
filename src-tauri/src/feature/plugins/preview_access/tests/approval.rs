@@ -6,6 +6,9 @@ use crate::{
 use mundam_plugin_sdk::package::{sign_package, sign_worker_package, signing_key_fingerprint};
 use serde_json::{json, Value};
 
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+mod macos;
+
 const EXAMPLE_MANIFEST: &[u8] =
     include_bytes!("../../../../../../sdk/plugins/v1/examples/reference-review/manifest.json");
 const EXAMPLE_ICON: &[u8] =
@@ -174,6 +177,34 @@ async fn plugin_inspector_histogram_requires_live_approval_and_reads_only_the_cu
         section_id: "histogram".into(),
         package_revision: revision.clone(),
     };
+    assert!(matches!(
+        fixture
+            .service
+            .inspector_histogram(
+                ledger,
+                &jobs,
+                target(),
+                PluginWorkerRuntime::Unavailable,
+                true
+            )
+            .await?,
+        PluginHistogramState::RuntimeUnavailable
+    ));
+    assert!(!jobs.has_due_work().await?);
+    assert!(matches!(
+        fixture
+            .service
+            .inspector_histogram(
+                ledger,
+                &jobs,
+                target(),
+                PluginWorkerRuntime::ReferencePackage([0; 32]),
+                true
+            )
+            .await?,
+        PluginHistogramState::RuntimeUnavailable
+    ));
+    assert!(!jobs.has_due_work().await?);
     let runtime = PluginWorkerRuntime::Available;
     assert!(matches!(
         fixture

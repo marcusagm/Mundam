@@ -19,6 +19,9 @@ use std::{collections::HashSet, sync::Arc};
 mod asset_data;
 #[cfg(windows)]
 pub mod bundled_worker;
+#[cfg(macos_worker_pilot)]
+#[path = "plugins/bundled_worker_macos.rs"]
+pub mod bundled_worker;
 pub mod export;
 mod histogram;
 mod inspector;

@@ -3722,6 +3722,9 @@ dependencies = [
 name = "mundam-runtime-transport"
 version = "0.1.0"
 dependencies = [
+ "libc",
+ "objc2-core-foundation",
+ "objc2-security",
  "tempfile",
  "tokio",
  "windows-sys 0.61.2",

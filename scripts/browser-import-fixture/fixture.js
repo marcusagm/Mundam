@@ -12,6 +12,7 @@ const itemId = 'image';
 let port;
 let waiting;
 let busy = false;
+let profileBinding;
 
 function failPending(error) {
     if (!waiting) return;
@@ -31,7 +32,10 @@ function connect() {
         const request = waiting;
         waiting = undefined;
         clearTimeout(request.timeout);
-        if (response.status === 401) controls.folder.replaceChildren();
+        if (response.status === 401 || response.error === 'IMPORT_PROFILE_CHANGED') {
+            profileBinding = undefined;
+            controls.folder.replaceChildren();
+        }
         if (response.error) request.reject(new Error(`Ponte: ${response.error}`));
         else request.resolve(response.data);
     });
@@ -99,11 +103,20 @@ async function run(action) {
 }
 
 async function listFolders() {
+    profileBinding = undefined;
+    controls.folder.replaceChildren();
     const capabilities = await request('capabilities');
     if (!capabilities.publicationAvailable || !capabilities.mediaTypes.includes('image/png')) {
         throw new Error('O Mundam precisa estar com a publicação de PNG habilitada.');
     }
+    if (
+        typeof capabilities.profileBinding !== 'string' ||
+        !/^[a-f0-9]{64}$/.test(capabilities.profileBinding)
+    ) {
+        throw new Error('Atualize o host da ponte antes de importar ou retomar um lote.');
+    }
     const { items } = await request('folders');
+    profileBinding = capabilities.profileBinding;
     controls.folder.replaceChildren(...items.map(folder => new Option(folder.name, folder.id)));
     progress(
         items.length ? 'Selecione um PNG ou retome o lote salvo.' : 'Nenhuma raiz foi concedida.'
@@ -134,10 +147,21 @@ async function publish(job, selected) {
     if (Date.now() >= job.createdAt + 24 * 60 * 60 * 1000) {
         throw new Error('O lote salvo passou do prazo de 24 horas.');
     }
-    const admission = await request('admit', { key: job.key, manifest: job.manifest });
+    if (!job.profileBinding) {
+        throw new Error(
+            'O lote salvo não tem vínculo com um pareamento. Confira a publicação no Mundam antes de iniciar outro lote.'
+        );
+    }
+    if (!profileBinding) await listFolders();
+    if (job.profileBinding !== profileBinding) {
+        throw new Error('O lote salvo pertence a outro pareamento do Mundam.');
+    }
+    const requestJob = (op, fields) =>
+        request(op, { ...fields, profileBinding: job.profileBinding });
+    const admission = await requestJob('admit', { key: job.key, manifest: job.manifest });
     if (admission.partSizeBytes !== partBytes) throw new Error('Tamanho de bloco inesperado.');
     const batchId = admission.batchId;
-    let receipt = await request('receipt', { batchId });
+    let receipt = await requestJob('receipt', { batchId });
     if (receipt.state !== 'committed') {
         const declared = job.manifest.items[0];
         const confirmed = new Set();
@@ -145,7 +169,7 @@ async function publish(job, selected) {
             for (const part of receipt.confirmedParts) confirmed.add(part.partNumber);
             if (!receipt.nextCursor) break;
             if (page === 15) throw new Error('O recibo excedeu o limite de páginas.');
-            receipt = await request('receipt', { batchId, cursor: receipt.nextCursor });
+            receipt = await requestJob('receipt', { batchId, cursor: receipt.nextCursor });
         }
         if (
             ['failed', 'cancelled'].includes(receipt.items[0].state) &&
@@ -161,7 +185,7 @@ async function publish(job, selected) {
             }
             for (let part = 0; part < count; part++) {
                 if (confirmed.has(part)) continue;
-                await request('part', {
+                await requestJob('part', {
                     batchId,
                     itemId,
                     part,
@@ -172,11 +196,11 @@ async function publish(job, selected) {
                 progress(`Bloco ${part + 1} de ${count} confirmado.`);
             }
         }
-        await request('commit', { batchId });
+        await requestJob('commit', { batchId });
         const deadline = Date.now() + 30_000;
         do {
             await new Promise(resolve => setTimeout(resolve, 300));
-            receipt = await request('receipt', { batchId });
+            receipt = await requestJob('receipt', { batchId });
             if (['failed', 'cancelled'].includes(receipt.state)) {
                 throw new Error(receipt.items[0].error?.code ?? 'O lote foi cancelado.');
             }
@@ -188,7 +212,16 @@ async function publish(job, selected) {
     progress(`Publicado: ${fileName}\nAsset: ${assetId}`);
 }
 
-controls.connect.addEventListener('click', () => void run(listFolders));
+controls.connect.addEventListener(
+    'click',
+    () =>
+        void run(() => {
+            const previous = port;
+            port = undefined;
+            previous?.disconnect();
+            return listFolders();
+        })
+);
 controls.import.addEventListener(
     'click',
     () =>
@@ -197,6 +230,7 @@ controls.import.addEventListener(
             const job = {
                 key: crypto.randomUUID(),
                 createdAt: Date.now(),
+                profileBinding,
                 sha256: selected.sha256,
                 manifest: {
                     folderId: controls.folder.value,

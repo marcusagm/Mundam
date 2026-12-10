@@ -1,6 +1,14 @@
 fn main() {
     println!("cargo:rerun-if-changed=migrations");
     println!("cargo:rerun-if-changed=plugin-migrations");
+    println!("cargo:rustc-check-cfg=cfg(macos_worker_pilot)");
+    if std::env::var_os("CARGO_FEATURE_MACOS_WORKER_PILOT").is_some()
+        && std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos")
+        && std::env::var("CARGO_CFG_TARGET_ARCH").as_deref() == Ok("aarch64")
+        && std::env::var("PROFILE").as_deref() == Ok("debug")
+    {
+        println!("cargo:rustc-cfg=macos_worker_pilot");
+    }
     #[cfg(windows)]
     bind_plugin_worker();
     tauri_build::build();

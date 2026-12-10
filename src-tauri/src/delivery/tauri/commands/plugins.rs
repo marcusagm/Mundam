@@ -67,7 +67,7 @@ pub(crate) struct PluginSettings {
 
 #[derive(Serialize)]
 pub(crate) struct PluginWorkerActivitySnapshot {
-    runtime: PluginWorkerRuntime,
+    runtime: &'static str,
     workers: Vec<PluginWorkerActivity>,
 }
 
@@ -207,7 +207,10 @@ pub(crate) async fn get_plugin_worker_activity<R: Runtime>(
     let workers = service
         .worker_activity(jobs.inner().as_ref(), &catalog)
         .await?;
-    Ok(PluginWorkerActivitySnapshot { runtime, workers })
+    Ok(PluginWorkerActivitySnapshot {
+        runtime: runtime.status(),
+        workers,
+    })
 }
 
 /// Lists all plugin identities with retained data in the active catalog.

@@ -9,7 +9,7 @@ use crate::processing::workers::{
 use std::sync::Arc;
 use tauri::{AppHandle, Manager};
 
-#[cfg(all(windows, target_arch = "x86_64"))]
+#[cfg(any(all(windows, target_arch = "x86_64"), macos_worker_pilot))]
 #[path = "plugin_workers.rs"]
 mod plugins;
 
@@ -56,7 +56,7 @@ pub fn init(app: &AppHandle) {
         .inner()
         .clone();
 
-    #[cfg(all(windows, target_arch = "x86_64"))]
+    #[cfg(any(all(windows, target_arch = "x86_64"), macos_worker_pilot))]
     plugins::start(app, &lifecycle, control.budget.clone());
 
     let tool_token = lifecycle.child_token();

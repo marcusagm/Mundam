@@ -2,7 +2,11 @@
 
 pub mod colors;
 pub mod duplicates;
-#[cfg(all(windows, target_arch = "x86_64"))]
+#[cfg(any(
+    all(windows, target_arch = "x86_64"),
+    macos_worker_pilot,
+    all(test, target_os = "macos", target_arch = "aarch64")
+))]
 pub mod plugins;
 pub mod thumbnails;
 pub mod tools;

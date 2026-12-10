@@ -3,6 +3,8 @@
 pub mod histogram;
 #[cfg(windows)]
 pub mod job;
+#[cfg(all(target_os = "macos", feature = "macos-qualification"))]
+pub mod macos;
 pub mod preview;
 pub mod supervised;
 #[cfg(windows)]

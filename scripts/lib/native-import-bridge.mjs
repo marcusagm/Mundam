@@ -1,9 +1,11 @@
 import { digest } from './import-http.mjs';
+import { createSession, ImportCredentialExpired } from './import-session.mjs';
 import { readNativeFrames, writeNativeFrame } from './native-message-frames.mjs';
 
 const maxPartBytes = 256 * 1024;
 const uuid = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
 const itemPattern = /^[A-Za-z0-9_-]{1,128}$/;
+const bindingPattern = /^[a-f0-9]{64}$/;
 const jsonHeaders = { 'content-type': 'application/json' };
 const string = (value, maximum) =>
     typeof value === 'string' && value.length > 0 && value.length <= maximum;
@@ -78,6 +80,7 @@ function manifest(value) {
 
 function command(message) {
     const names = ['version', 'id', 'op'];
+    const jobFields = [...names, 'profileBinding'];
     if (message?.version !== 1 || !string(message.id, 64) || !/^[A-Za-z0-9_-]+$/.test(message.id))
         invalid();
     switch (message.op) {
@@ -94,7 +97,7 @@ function command(message) {
             ];
         }
         case 'admit':
-            shape(message, [...names, 'key', 'manifest']);
+            shape(message, [...jobFields, 'key', 'manifest']);
             if (!string(message.key, 36) || !uuid.test(message.key)) invalid();
             return [
                 'POST',
@@ -105,7 +108,7 @@ function command(message) {
                 }
             ];
         case 'part': {
-            shape(message, [...names, 'batchId', 'itemId', 'part', 'base64']);
+            shape(message, [...jobFields, 'batchId', 'itemId', 'part', 'base64']);
             const batchId = batch(message.batchId);
             if (
                 !string(message.itemId, 128) ||
@@ -136,14 +139,14 @@ function command(message) {
             ];
         }
         case 'receipt':
-            shape(message, [...names, 'batchId', 'cursor']);
+            shape(message, [...jobFields, 'batchId', 'cursor']);
             return [
                 'GET',
                 queryPath(`/v1/imports/${batch(message.batchId)}`, { cursor: message.cursor })
             ];
         case 'commit':
         case 'cancel':
-            shape(message, [...names, 'batchId']);
+            shape(message, [...jobFields, 'batchId']);
             return message.op === 'commit'
                 ? ['POST', `/v1/imports/${batch(message.batchId)}/commit`]
                 : ['DELETE', `/v1/imports/${batch(message.batchId)}`];
@@ -158,6 +161,12 @@ export async function acceptNativeMessage(message, send) {
     let request;
     try {
         request = command(message);
+        const { profileBinding } = message;
+        if (profileBinding !== undefined) {
+            if (typeof profileBinding !== 'string' || !bindingPattern.test(profileBinding))
+                invalid();
+            request[2] = { ...request[2], profileBinding };
+        }
     } catch {
         return { version: 1, id, error: 'INVALID_MESSAGE' };
     }
@@ -171,9 +180,27 @@ export async function acceptNativeMessage(message, send) {
             status,
             error: string(code, 64) && /^[A-Z_]+$/.test(code) ? code : 'REQUEST_FAILED'
         };
-    } catch {
+    } catch (error) {
+        if (error instanceof ImportCredentialExpired)
+            return { version: 1, id, status: 401, error: 'CREDENTIAL_EXPIRED' };
         return { version: 1, id, error: 'MUNDAM_UNAVAILABLE' };
     }
+}
+
+/** Associates saved browser jobs with one paired client without exposing its credential. */
+export function createNativeSession(profile, discoveryPath) {
+    const send = createSession(profile, discoveryPath);
+    const binding = digest(JSON.stringify([profile.publicKeySha256, profile.clientId]));
+    return async (method, path, { profileBinding, ...options } = {}) => {
+        if (profileBinding !== undefined && profileBinding !== binding) {
+            return { status: 409, data: { error: { code: 'IMPORT_PROFILE_CHANGED' } } };
+        }
+        const response = await send(method, path, options);
+        if (method === 'GET' && path === '/v1/capabilities' && response.status === 200) {
+            return { ...response, data: { ...response.data, profileBinding: binding } };
+        }
+        return response;
+    };
 }
 
 /** Serializes one operation and one response at a time for a native port. */

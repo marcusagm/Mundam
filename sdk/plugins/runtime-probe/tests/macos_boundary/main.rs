@@ -1,19 +1,45 @@
 //! Checks macOS App Sandbox and process limits with disposable native fixtures.
 
 #[cfg(target_os = "macos")]
+mod attempt_state;
+#[cfg(target_os = "macos")]
 mod proof;
 #[cfg(target_os = "macos")]
 mod spawn;
 
 #[cfg(target_os = "macos")]
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--control")) {
+    let argument = std::env::args_os().nth(1);
+    if argument.as_deref() == Some(std::ffi::OsStr::new("--identity-control")) {
+        println!("entered fixture");
+        return Ok(());
+    }
+    if argument.as_deref() == Some(std::ffi::OsStr::new("--control")) {
         return proof::native_control();
     }
-    tokio::runtime::Builder::new_current_thread()
+    if argument.as_deref() == Some(std::ffi::OsStr::new("--direct-control")) {
+        mundam_runtime_probe::macos::restrict_process_creation()?;
+        return proof::native_control();
+    }
+    if argument.as_deref() == Some(std::ffi::OsStr::new("--state-control")) {
+        return attempt_state::native_control();
+    }
+    let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
-        .build()?
-        .block_on(proof::run())
+        .build()?;
+    if argument.as_deref() == Some(std::ffi::OsStr::new("--attempt-containers")) {
+        return runtime.block_on(attempt_state::run());
+    }
+    if argument.as_deref() == Some(std::ffi::OsStr::new("--attempt-container-cleanup")) {
+        return runtime.block_on(attempt_state::run_container_cleanup());
+    }
+    if argument.as_deref() == Some(std::ffi::OsStr::new("--presigned-containers")) {
+        return runtime.block_on(attempt_state::run_presigned_containers());
+    }
+    if argument.as_deref() == Some(std::ffi::OsStr::new("--stateless-container")) {
+        return runtime.block_on(attempt_state::run_stateless_container());
+    }
+    runtime.block_on(proof::run())
 }
 
 #[cfg(not(target_os = "macos"))]

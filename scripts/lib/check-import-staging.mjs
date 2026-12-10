@@ -82,3 +82,81 @@ export async function checkImportStaging(server, identity, token, folderId, reco
         }
     }
 }
+
+/** Checks the pilot's per-client reservation limit without uploading or publishing any file. */
+export async function checkImportStagingQuota(server, identity, token, folderId) {
+    const receipts = new Set();
+    const manifest = JSON.stringify({
+        folderId,
+        items: [
+            { itemId: 'first', fileName: 'quota-first.bin', byteLength: 16 * 1024 * 1024 },
+            { itemId: 'second', fileName: 'quota-second.bin', byteLength: 16 * 1024 * 1024 }
+        ]
+    });
+    const send = (method, route, options) =>
+        exchange(server, identity, method, route, { token, ...options });
+    const admit = async key => {
+        const response = await send('POST', '/v1/imports', {
+            headers: { 'content-type': 'application/json', 'idempotency-key': key },
+            body: manifest
+        });
+        if (response.status === 201) {
+            const { batchId, receiptPath } = response.data ?? {};
+            if (!/^[\w-]+$/.test(batchId ?? '') || receiptPath !== `/v1/imports/${batchId}`) {
+                throw new Error('Unexpected receipt path for the quota reservation.');
+            }
+            receipts.add(receiptPath);
+        }
+        return response;
+    };
+    const cancel = async receipt => {
+        const response = await send('DELETE', receipt);
+        if (
+            response.status !== 202 ||
+            response.data?.state !== 'cancelled' ||
+            response.data.confirmedParts?.length !== 0
+        ) {
+            throw new Error(`Could not cancel the quota reservation (HTTP ${response.status}).`);
+        }
+        receipts.delete(receipt);
+    };
+    let checkFailed = false;
+    try {
+        const first = await admit(randomUUID());
+        const second = await admit(randomUUID());
+        if (first.status !== 201 || second.status !== 201) {
+            throw new Error(`Expected two reservations (HTTP ${first.status}, ${second.status}).`);
+        }
+        console.log('Two 32 MiB reservations accepted.');
+        const retryKey = randomUUID();
+        const rejected = await admit(retryKey);
+        if (
+            rejected.status !== 429 ||
+            rejected.data?.error?.code !== 'STAGING_QUOTA_EXCEEDED' ||
+            rejected.data.error.retryable !== true
+        ) {
+            throw new Error(`Expected a retryable quota refusal (HTTP ${rejected.status}).`);
+        }
+        console.log('Third reservation refused with STAGING_QUOTA_EXCEEDED (HTTP 429).');
+        await cancel(first.data.receiptPath);
+        const retried = await admit(retryKey);
+        if (retried.status !== 201) {
+            throw new Error(
+                `Reservation retry returned HTTP ${retried.status} after cancellation.`
+            );
+        }
+        console.log('The same reservation request was accepted after cancellation.');
+    } catch (error) {
+        checkFailed = true;
+        throw error;
+    } finally {
+        const cleanup = await Promise.allSettled([...receipts].map(cancel));
+        if (cleanup.some(result => result.status === 'rejected')) {
+            const message = 'Could not confirm cleanup of all quota reservations.';
+            if (!checkFailed) throw new Error(message);
+            console.error(message);
+        } else if (!checkFailed) {
+            console.log('Quota reservations cancelled. No parts were sent.');
+        }
+    }
+}

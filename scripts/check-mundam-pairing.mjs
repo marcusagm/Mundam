@@ -6,7 +6,7 @@ import { setTimeout as pause } from 'node:timers/promises';
 import { ReadStream } from 'node:tty';
 import { digest, exchange } from './lib/import-transport-probe.mjs';
 import { discoveryPath, loopbackPort, readDiscovery } from './lib/import-discovery.mjs';
-import { checkImportStaging } from './lib/check-import-staging.mjs';
+import { checkImportStaging, checkImportStagingQuota } from './lib/check-import-staging.mjs';
 import { checkImportPublication } from './lib/check-import-publication.mjs';
 
 async function readInvitation() {
@@ -60,6 +60,7 @@ async function checkPairing() {
         return;
     }
     const verifyStaging = process.argv.includes('--verify-staging');
+    const verifyStagingQuota = process.argv.includes('--verify-staging-quota');
     const collisionOption = process.argv.find(argument =>
         argument.startsWith('--verify-collision-with=')
     );
@@ -100,7 +101,7 @@ async function checkPairing() {
         throw new Error('Run the unlinked-destination check separately.');
     }
     const scopes =
-        verifyStaging || verifyPublication
+        verifyStaging || verifyStagingQuota || verifyPublication
             ? ['folders.read', 'assets.import']
             : ['folders.read', 'tags.read'];
     const clientName = verifyRevocationBeforePublication
@@ -162,17 +163,23 @@ async function checkPairing() {
                 : undefined;
             await checkImportStaging(server, identity, token, roots[0].id, reconnect);
         }
+        if (verifyStagingQuota) {
+            if (!capabilities.grants.includes('assets.import') || !capabilities.uploadsAvailable)
+                throw new Error('Quota check requires the assets.import grant and staging.');
+            if (roots.length !== 1 || roots[0].name !== 'Raiz I04 Cota ARM64')
+                throw new Error('Grant only the disposable root Raiz I04 Cota ARM64.');
+            await checkImportStagingQuota(server, identity, token, roots[0].id);
+        }
         if (verifyPublication) {
+            if (!capabilities.grants.includes('assets.import'))
+                throw new Error('Publication check requires the assets.import grant.');
             if (
                 !capabilities.publicationAvailable ||
-                !capabilities.mediaTypes.includes('image/png') ||
-                !capabilities.grants.includes('assets.import') ||
-                roots.length !== 1
-            ) {
-                throw new Error(
-                    'Publication check requires PNG support and exactly one granted test root.'
-                );
-            }
+                !capabilities.mediaTypes.includes('image/png')
+            )
+                throw new Error('PNG publication is unavailable in this Mundam instance.');
+            if (roots.length !== 1)
+                throw new Error('Publication check requires exactly one granted test root.');
             if (verifyUnlinkedDestination) {
                 if (roots[0].name !== 'Raiz I05 para desvincular') {
                     throw new Error('Grant only the disposable root Raiz I05 para desvincular.');

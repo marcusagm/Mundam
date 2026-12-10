@@ -86,6 +86,13 @@ pub fn run() {
                     resource_dir.clone(),
                 ),
             );
+            #[cfg(macos_worker_pilot)]
+            if let Some(worker) = crate::feature::plugins::bundled_worker::BundledPluginWorker::new(
+                &resource_dir,
+                &app_handle.config().identifier,
+            ) {
+                app_handle.manage(worker);
+            }
             std::env::set_var("MUNDAM_RESOURCE_DIR", resource_dir);
 
             crate::bootstrap::system::init_lifecycle(app_handle);

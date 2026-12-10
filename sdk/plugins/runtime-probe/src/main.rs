@@ -3,5 +3,7 @@
 use std::io;
 
 fn main() -> io::Result<()> {
+    #[cfg(all(target_os = "macos", feature = "macos-boundary"))]
+    mundam_runtime_probe::macos::restrict_process_creation()?;
     mundam_runtime_probe::child::serve(io::stdin(), io::stdout())
 }

@@ -7,7 +7,7 @@ publish = false
 
 [features]
 windows-boundary = []
-macos-boundary = ["component-proof"]
+macos-boundary = ["component-proof", "dep:libc", "mundam-runtime-transport/macos-qualification"]
 component-proof = ["dep:wasmtime"]
 
 [dependencies]
@@ -20,6 +20,9 @@ debug = 0
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Security", "Win32_System_JobObjects", "Win32_System_Threading"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+libc = { version = "0.2", optional = true }
 
 [dev-dependencies]
 image-webp = "=0.2.4"

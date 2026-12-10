@@ -130,7 +130,7 @@ pub async fn init(app: &AppHandle) -> crate::core::error::AppResult<()> {
         crate::infra::database::plugin_jobs::SqlitePluginJobStore(db_manager.pool().clone()),
     );
     app.manage(plugin_jobs);
-    #[cfg(all(windows, target_arch = "x86_64"))]
+    #[cfg(any(all(windows, target_arch = "x86_64"), macos_worker_pilot))]
     {
         let preview_ledger: Arc<dyn crate::core::plugins::derived_data::PluginDerivedDataLedger> =
             asset_ledger_impl.clone();

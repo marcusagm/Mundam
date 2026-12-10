@@ -73,6 +73,50 @@ impl ApprovedPluginWorker {
         self.abi
     }
 
+    /// Executes the approved reference histogram through the verified macOS helper.
+    ///
+    /// # Errors
+    /// Rejects an unsupported ABI, stale approval or a failed transport exchange.
+    #[cfg(any(
+        macos_worker_pilot,
+        all(test, target_os = "macos", target_arch = "aarch64")
+    ))]
+    pub(crate) async fn execute_macos(
+        self,
+        helper: &mundam_runtime_transport::macos::VerifiedHelper,
+    ) -> AppResult<mundam_runtime_transport::Outcome> {
+        use mundam_runtime_transport::{preview::PreviewMode, Outcome};
+        if self.abi() != WorkerAbi::WitImageHistogramV1 {
+            return Err(AppError::FormatNotSupported("Plugin worker ABI".into()));
+        }
+        let (module, mut preview) = self.admit_launch().await?;
+        let byte_count = u32::try_from(preview.offer().byte_count)
+            .map_err(|_| AppError::InvalidProcessingOutput)?;
+        let result = helper
+            .run_preview(
+                &module,
+                byte_count,
+                PreviewMode::Histogram,
+                preview.lease.deadline,
+                preview.lease.cancellation.clone().cancelled_owned(),
+                &mut preview,
+            )
+            .await;
+        match result {
+            Ok(outcome) => {
+                if matches!(outcome, Outcome::HistogramCompleted(_)) {
+                    let _approval = preview.lock_approval().await?;
+                    preview.lease.revalidate_source().await?;
+                }
+                Ok(outcome)
+            }
+            Err(error) => Err(match error.downcast::<AppError>() {
+                Ok(error) => error,
+                Err(error) => error.into(),
+            }),
+        }
+    }
+
     /// Executes this admission with the native Windows helper provisioned by the host.
     ///
     /// # Errors
@@ -143,7 +187,11 @@ pub struct ApprovedPluginPreview {
     lease: PluginPreviewLease,
 }
 
-#[cfg(windows)]
+#[cfg(any(
+    windows,
+    macos_worker_pilot,
+    all(test, target_os = "macos", target_arch = "aarch64")
+))]
 impl mundam_runtime_transport::preview::PreviewBroker for &mut ApprovedPluginPreview {
     async fn read(
         &mut self,

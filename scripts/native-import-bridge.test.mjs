@@ -1,9 +1,19 @@
 import assert from 'node:assert/strict';
-import { randomUUID } from 'node:crypto';
+import { createPrivateKey, randomUUID } from 'node:crypto';
+import { once } from 'node:events';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { createServer } from 'node:https';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { Readable, Writable } from 'node:stream';
 import { test } from 'node:test';
 import { digest } from './lib/import-http.mjs';
-import { acceptNativeMessage, runNativeBridge } from './lib/native-import-bridge.mjs';
+import { createIdentity } from './lib/import-transport-probe.mjs';
+import {
+    acceptNativeMessage,
+    createNativeSession,
+    runNativeBridge
+} from './lib/native-import-bridge.mjs';
 import { maxFrameBytes, readNativeFrames, writeNativeFrame } from './lib/native-message-frames.mjs';
 
 function capture() {
@@ -18,6 +28,111 @@ function capture() {
         bytes: () => Buffer.concat(chunks)
     };
 }
+
+test('bridge binds admissions to the paired profile and rejects a credential that expires on an open port', async context => {
+    const directory = await mkdtemp(join(tmpdir(), 'mundam-bridge-profile-'));
+    const identity = await createIdentity(directory);
+    const profile = {
+        version: 1,
+        clientId: randomUUID(),
+        bearer: identity.config.ownerToken,
+        expiresAt: Math.floor(Date.now() / 1000) + 600,
+        certificateDer: identity.config.certificateDer,
+        publicKeySha256: identity.pin
+    };
+    const key = createPrivateKey({
+        key: Buffer.from(identity.config.privateKeyDer, 'base64'),
+        format: 'der',
+        type: 'pkcs8'
+    }).export({ type: 'pkcs8', format: 'pem' });
+    const operations = [];
+    const server = createServer({ cert: identity.certificate, key }, async (request, response) => {
+        const chunks = [];
+        for await (const chunk of request) chunks.push(chunk);
+        const body = Buffer.concat(chunks).toString();
+        operations.push([request.method, request.url, body ? JSON.parse(body) : null]);
+        response.writeHead(request.method === 'GET' ? 200 : 201, {
+            'content-type': 'application/json'
+        });
+        response.end('{}');
+    });
+    try {
+        server.listen(0, '127.0.0.1');
+        await once(server, 'listening');
+        const discovery = join(directory, 'import-endpoint.json');
+        await writeFile(
+            discovery,
+            JSON.stringify({
+                version: 1,
+                url: `https://127.0.0.1:${server.address().port}`,
+                publicKeySha256: identity.pin,
+                instanceId: randomUUID()
+            })
+        );
+        const send = createNativeSession(profile, discovery);
+        const request = (op, fields = {}, sender = send) =>
+            acceptNativeMessage({ version: 1, id: 'test', op, ...fields }, sender);
+        const capabilities = await request('capabilities');
+        assert.equal(capabilities.status, 200);
+        const profileBinding = capabilities.data.profileBinding;
+        assert.match(profileBinding, /^[a-f0-9]{64}$/);
+        assert.notEqual(profileBinding, profile.bearer);
+        const rotated = createNativeSession(
+            { ...profile, bearer: identity.config.otherToken },
+            discovery
+        );
+        assert.equal(
+            (await request('capabilities', {}, rotated)).data.profileBinding,
+            profileBinding
+        );
+        const options = {
+            key: randomUUID(),
+            manifest: {
+                folderId: 'shared-name',
+                items: [{ itemId: 'image', fileName: 'photo.png', byteLength: 8 }]
+            },
+            profileBinding
+        };
+        const otherClient = createNativeSession({ ...profile, clientId: randomUUID() }, discovery);
+        const rejected = await request('admit', options, otherClient);
+        assert.equal(rejected.status, 409);
+        assert.equal(rejected.error, 'IMPORT_PROFILE_CHANGED');
+        const receipt = await request(
+            'receipt',
+            { batchId: randomUUID(), profileBinding },
+            otherClient
+        );
+        assert.equal(receipt.error, 'IMPORT_PROFILE_CHANGED');
+        const otherIdentity = await createIdentity(directory);
+        const otherCatalog = createNativeSession(
+            {
+                ...profile,
+                certificateDer: otherIdentity.config.certificateDer,
+                publicKeySha256: otherIdentity.pin
+            },
+            discovery
+        );
+        assert.equal(
+            (await request('admit', options, otherCatalog)).error,
+            'IMPORT_PROFILE_CHANGED'
+        );
+        assert.equal(operations.length, 2);
+        assert.equal((await request('admit', options)).status, 201);
+        assert.deepEqual(operations.at(-1), ['POST', '/v1/imports', options.manifest]);
+        context.mock.method(Date, 'now', () => profile.expiresAt * 1000);
+        const expired = await request('folders');
+        assert.equal(expired.status, 401);
+        assert.equal(expired.error, 'CREDENTIAL_EXPIRED');
+        const newPort = await request('capabilities', {}, () =>
+            createNativeSession(profile, discovery)
+        );
+        assert.equal(newPort.error, 'CREDENTIAL_EXPIRED');
+        assert.equal(operations.length, 3);
+    } finally {
+        await new Promise(resolve => server.close(resolve));
+        await rm(directory, { recursive: true, force: true });
+    }
+});
 
 test('bridge serializes split frames, sends binary parts and resumes by receipt', async () => {
     const batchId = randomUUID();

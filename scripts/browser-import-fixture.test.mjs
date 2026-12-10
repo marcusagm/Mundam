@@ -93,6 +93,7 @@ test('the import form shows the browser reason when the native host disconnects'
                         value: '',
                         options: [],
                         textContent: '',
+                        replaceChildren() {},
                         addEventListener() {}
                     };
                     elements.set(id, element);
@@ -105,19 +106,29 @@ test('the import form shows the browser reason when the native host disconnects'
     }
 });
 
-test('the import form removes granted folders when a saved job is refused after revocation', async () => {
+const currentBinding = 'a'.repeat(64);
+
+async function loadImportFormWithSavedJob(job, admission = { status: 401, error: 'UNAUTHORIZED' }) {
     const app = await readFixture('fixture.js');
     const elements = new Map();
+    const operations = [];
     let receive;
     const responses = {
-        capabilities: { data: { publicationAvailable: true, mediaTypes: ['image/png'] } },
+        capabilities: {
+            data: {
+                publicationAvailable: true,
+                mediaTypes: ['image/png'],
+                profileBinding: currentBinding
+            }
+        },
         folders: { data: { items: [{ name: 'Granted root', id: 'root' }] } },
-        admit: { status: 401, error: 'UNAUTHORIZED' }
+        admit: admission
     };
     const port = {
         onMessage: { addListener: handler => (receive = handler) },
         onDisconnect: { addListener() {} },
         postMessage({ id, op }) {
+            operations.push(op);
             queueMicrotask(() => receive({ version: 1, id, ...responses[op] }));
         }
     };
@@ -126,7 +137,7 @@ test('the import form removes granted folders when a saved job is refused after 
             runtime: { connectNative: () => port },
             storage: {
                 local: {
-                    get: async key => ({ [key]: { createdAt: Date.now(), manifest: {} } })
+                    get: async key => ({ [key]: job })
                 }
             }
         },
@@ -158,6 +169,15 @@ test('the import form removes granted folders when a saved job is refused after 
         setTimeout
     });
     await new Promise(resolve => setImmediate(resolve));
+    return { elements, operations };
+}
+
+test('the import form removes granted folders when a saved job is refused after revocation', async () => {
+    const { elements } = await loadImportFormWithSavedJob({
+        createdAt: Date.now(),
+        profileBinding: currentBinding,
+        manifest: {}
+    });
     assert.equal(elements.get('folder').value, 'root');
     assert.equal(elements.get('import').disabled, false);
 
@@ -166,4 +186,56 @@ test('the import form removes granted folders when a saved job is refused after 
     assert.equal(elements.get('folder').options.length, 0);
     assert.equal(elements.get('import').disabled, true);
     assert.equal(elements.get('status').textContent, 'Ponte: UNAUTHORIZED');
+});
+
+test('the import form refuses to resume an expired job before sending a bridge request', async () => {
+    const expired = Date.now() - 24 * 60 * 60 * 1000;
+    const { elements, operations } = await loadImportFormWithSavedJob({
+        createdAt: expired,
+        profileBinding: currentBinding,
+        manifest: {}
+    });
+    assert.deepEqual(operations, ['capabilities', 'folders']);
+
+    elements.get('resume').click();
+    await new Promise(resolve => setImmediate(resolve));
+
+    assert.deepEqual(operations, ['capabilities', 'folders']);
+    assert.equal(elements.get('status').textContent, 'O lote salvo passou do prazo de 24 horas.');
+    assert.equal(elements.get('folder').value, 'root');
+    assert.equal(elements.get('import').disabled, false);
+});
+
+test('the import form refuses saved jobs without the current pairing before admission', async () => {
+    const first = 'b'.repeat(64);
+    for (const [profileBinding, expected] of [
+        [first, 'O lote salvo pertence a outro pareamento do Mundam.'],
+        [
+            undefined,
+            'O lote salvo não tem vínculo com um pareamento. Confira a publicação no Mundam antes de iniciar outro lote.'
+        ]
+    ]) {
+        const { elements, operations } = await loadImportFormWithSavedJob({
+            createdAt: Date.now(),
+            profileBinding,
+            manifest: {}
+        });
+        elements.get('resume').click();
+        await new Promise(resolve => setImmediate(resolve));
+        assert.deepEqual(operations, ['capabilities', 'folders']);
+        assert.equal(elements.get('status').textContent, expected);
+        assert.equal(elements.get('folder').value, 'root');
+    }
+});
+
+test('the import form clears the folder when an open bridge session expires', async () => {
+    const { elements } = await loadImportFormWithSavedJob(
+        { createdAt: Date.now(), profileBinding: currentBinding, manifest: {} },
+        { status: 401, error: 'CREDENTIAL_EXPIRED' }
+    );
+    elements.get('resume').click();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(elements.get('import').disabled, true);
+    assert.equal(elements.get('folder').options.length, 0);
+    assert.equal(elements.get('status').textContent, 'Ponte: CREDENTIAL_EXPIRED');
 });

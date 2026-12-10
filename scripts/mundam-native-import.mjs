@@ -2,8 +2,7 @@ import { dirname, join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 import { loadProfile } from './lib/import-client-storage.mjs';
 import { discoveryPath } from './lib/import-discovery.mjs';
-import { createSession } from './lib/import-session.mjs';
-import { runNativeBridge } from './lib/native-import-bridge.mjs';
+import { createNativeSession, runNativeBridge } from './lib/native-import-bridge.mjs';
 
 let session;
 async function send(...request) {
@@ -26,7 +25,7 @@ async function send(...request) {
             values.profile ? resolve(values.profile) : join(dirname(discovery), profileName),
             values['keychain-helper'] ? resolve(values['keychain-helper']) : undefined
         );
-        session = createSession(profile, discovery);
+        session = createNativeSession(profile, discovery);
     }
     return session(...request);
 }

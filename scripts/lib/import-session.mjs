@@ -99,18 +99,31 @@ export function validateProfile(profile) {
     return trustedIdentity(profile);
 }
 
+/** Indicates that the stored pairing expired before a request could be sent. */
+export class ImportCredentialExpired extends Error {
+    constructor() {
+        super('Credential expired. Pair again.');
+    }
+}
+
 /** Creates a session that retries idempotent operations after a local port change. */
 export function createSession(profile, discoveryPath) {
     const identity = validateProfile(profile);
-    if (Date.now() >= profile.expiresAt * 1000) throw new Error('Credential expired. Pair again.');
+    const requireCurrentCredential = () => {
+        if (Date.now() >= profile.expiresAt * 1000) throw new ImportCredentialExpired();
+    };
+    requireCurrentCredential();
     return async (method, path, options = {}) => {
         const find = async () => {
             const server = await readDiscovery(discoveryPath, identity.pin);
             if (!server) throw new Error('Open Mundam and enable the API for the paired identity.');
             return server;
         };
-        const send = server =>
-            exchange(server, identity, method, path, { ...options, token: profile.bearer });
+        const send = server => {
+            requireCurrentCredential();
+            return exchange(server, identity, method, path, { ...options, token: profile.bearer });
+        };
+        requireCurrentCredential();
         const server = await find();
         try {
             return await send(server);

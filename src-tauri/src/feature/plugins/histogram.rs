@@ -105,7 +105,7 @@ impl PluginService {
         {
             return histogram_state(value);
         }
-        if !matches!(runtime, PluginWorkerRuntime::Available) {
+        if !runtime.allows_package(&package.digest) {
             return Ok(PluginHistogramState::RuntimeUnavailable);
         }
         let work = PluginPreviewJob {
@@ -121,9 +121,10 @@ impl PluginService {
             asset_id: target.asset_id,
             source_revision: artifact.source.revision,
         };
-        let include_background = package
-            .permissions
-            .contains(&Permission::ThumbnailPublishedWorker);
+        let include_background = matches!(runtime, PluginWorkerRuntime::Available)
+            && package
+                .permissions
+                .contains(&Permission::ThumbnailPublishedWorker);
         match jobs.preview_state(&work, include_background).await? {
             Some(PluginPreviewJobState::Pending) => Ok(PluginHistogramState::Pending),
             Some(PluginPreviewJobState::Failed) => Ok(PluginHistogramState::Failed),

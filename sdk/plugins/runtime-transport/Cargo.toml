@@ -5,6 +5,9 @@ edition = "2024"
 rust-version = "1.85"
 publish = false
 
+[features]
+macos-qualification = ["dep:libc", "dep:objc2-core-foundation", "dep:objc2-security", "tokio/net"]
+
 [dependencies]
 tokio = { version = "=1.49.0", features = ["io-util", "macros", "process", "rt", "time"] }
 
@@ -12,3 +15,8 @@ tokio = { version = "=1.49.0", features = ["io-util", "macros", "process", "rt",
 tempfile = "3"
 tokio = { version = "=1.49.0", features = ["fs"] }
 windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Security_Authorization", "Win32_Security_Isolation", "Win32_System_JobObjects", "Win32_System_Pipes", "Win32_System_Threading", "Win32_System_WindowsProgramming"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+libc = { version = "0.2", optional = true }
+objc2-core-foundation = { version = "0.3", optional = true, default-features = false, features = ["std", "CFDictionary", "CFNumber", "CFString"] }
+objc2-security = { version = "0.3", optional = true, default-features = false, features = ["CSCommon", "SecBase", "SecCode", "SecRequirement"] }

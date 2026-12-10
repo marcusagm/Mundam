@@ -1,9 +1,10 @@
-//! Composes the internal Windows plugin consumer with desktop resources and the active catalog.
+//! Composes the plugin consumer with desktop resources and the active catalog.
 
+#[cfg(windows)]
+use crate::core::events::AppEventBus;
 use crate::{
     bootstrap::AppDirectories,
     core::{
-        events::AppEventBus,
         plugins::{
             derived_data::PluginDerivedDataLedger,
             jobs::{PluginJobStore, PluginWorkerRuntime},
@@ -27,9 +28,18 @@ pub(super) fn start(
     let Some(bundle) = app.try_state::<BundledPluginWorker>() else {
         return;
     };
-    if !bundle.is_provisioned() || app.state::<DesktopPluginAdmin>().safe_mode() {
+    if app.state::<DesktopPluginAdmin>().safe_mode() {
         return;
     }
+    #[cfg(windows)]
+    let runtime = {
+        if !bundle.is_provisioned() {
+            return;
+        }
+        PluginWorkerRuntime::Available
+    };
+    #[cfg(macos_worker_pilot)]
+    let runtime = bundle.runtime;
     let bundle = bundle.inner().clone();
     let directories = app.state::<AppDirectories>();
     let profile = Arc::new(directories.app_data.clone());
@@ -42,6 +52,7 @@ pub(super) fn start(
         .clone();
     let shutdown = lifecycle.child_token();
     let jobs = app.state::<Arc<dyn PluginJobStore>>().inner().clone();
+    #[cfg(windows)]
     start_thumbnail_trigger(
         app,
         lifecycle,
@@ -51,6 +62,7 @@ pub(super) fn start(
     );
     let worker_shutdown = shutdown.clone();
     let app_handle = app.clone();
+    #[cfg(windows)]
     let lifecycle_owner = lifecycle.clone();
     let handle = tauri::async_runtime::spawn(async move {
         plugins::run(
@@ -63,6 +75,7 @@ pub(super) fn start(
                 let ledger = ledger.clone();
                 let previews = previews.clone();
                 let bundle = bundle.clone();
+                #[cfg(windows)]
                 let lifecycle_owner = lifecycle_owner.clone();
                 let jobs = jobs.clone();
                 let attempt = plugins::attempt(&lease, cancellation.clone());
@@ -70,13 +83,25 @@ pub(super) fn start(
                     let admin = app_handle.state::<DesktopPluginAdmin>();
                     let service = admin.service(&profile).await?;
                     let outcome = async {
+                        if !runtime.allows_package(&lease.work.approval.package_digest)
+                            || (!matches!(runtime, PluginWorkerRuntime::Available)
+                                && lease.work.approval.background)
+                        {
+                            return Err(crate::core::AppError::Forbidden(
+                                "Plugin worker is outside the reference pilot".into(),
+                            ));
+                        }
                         let worker = service
                             .prepare_signed_worker(ledger, previews.as_ref(), attempt)
                             .await?;
-                        plugins::execute_wit_preview(&bundle, worker, || {
+                        #[cfg(windows)]
+                        let result = plugins::execute_wit_preview(&bundle, worker, || {
                             lifecycle_owner.report_failure("plugin worker isolation cleanup");
                         })
-                        .await
+                        .await;
+                        #[cfg(macos_worker_pilot)]
+                        let result = worker.execute_macos(&bundle.helper).await;
+                        result
                     }
                     .await;
                     plugins::finish(service, jobs.as_ref(), &lease, outcome, &cancellation).await?;
@@ -87,9 +112,10 @@ pub(super) fn start(
         .await;
     });
     lifecycle.register("plugin_worker_queue".into(), shutdown, handle);
-    app.manage(PluginWorkerRuntime::Available);
+    app.manage(runtime);
 }
 
+#[cfg(windows)]
 fn start_thumbnail_trigger(
     app: &AppHandle,
     lifecycle: &LifecycleRegistry,

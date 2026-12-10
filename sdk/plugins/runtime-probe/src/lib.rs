@@ -6,6 +6,8 @@ pub use mundam_runtime_transport::windows;
 #[cfg(feature = "component-proof")]
 mod component;
 mod interpreter;
+#[cfg(all(target_os = "macos", feature = "macos-boundary"))]
+pub mod macos;
 
 pub use interpreter::evaluate;
 pub use mundam_runtime_transport::{

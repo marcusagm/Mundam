@@ -59,7 +59,7 @@ impl DesktopPluginAdmin {
         }
     }
 
-    #[cfg(all(windows, target_arch = "x86_64"))]
+    #[cfg(any(all(windows, target_arch = "x86_64"), macos_worker_pilot))]
     pub(crate) fn safe_mode(&self) -> bool {
         self.safe_mode
     }
