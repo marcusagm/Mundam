@@ -1,10 +1,11 @@
-//! Resolves the signed helper and one exact reference package for the ARM64 debug pilot.
+//! Resolves a signed helper for the ARM64 reference and qualification builds.
 
 use crate::core::plugins::jobs::PluginWorkerRuntime;
 use mundam_runtime_transport::macos::VerifiedHelper;
 use std::{path::Path, sync::Arc};
 
 const PILOT_IDENTIFIER: &str = "com.marcusmaia.mundam.aceite-worker-arm64";
+const QUALIFICATION_IDENTIFIER: &str = "com.marcusmaia.mundam.qualificacao-worker-arm64";
 const HELPER: &str = "Helpers/Mundam Worker.app/Contents/MacOS/mundam-worker";
 
 /// Runtime resources supplied by the debug bundle's signing step.
@@ -15,21 +16,37 @@ pub struct BundledPluginWorker {
 }
 
 impl BundledPluginWorker {
-    /// Resolves only the fixed helper path in the specially configured pilot bundle.
+    /// Binds the bundle's fixed helper path to the capability selected at signing.
     pub(crate) fn new(resources: &Path, identifier: &str) -> Option<Self> {
-        if identifier != PILOT_IDENTIFIER || resources.file_name()?.to_str()? != "Resources" {
+        if resources.file_name()?.to_str()? != "Resources" {
             return None;
         }
+        let (cdhash, runtime) = match identifier {
+            PILOT_IDENTIFIER => (
+                option_env!("MUNDAM_MACOS_WORKER_PILOT_CDHASH")?,
+                PluginWorkerRuntime::ReferencePackage(package_digest(option_env!(
+                    "MUNDAM_MACOS_WORKER_PILOT_PACKAGE_SHA256"
+                )?)?),
+            ),
+            QUALIFICATION_IDENTIFIER => (
+                option_env!("MUNDAM_MACOS_WORKER_QUALIFICATION_CDHASH")?,
+                PluginWorkerRuntime::Available,
+            ),
+            _ => return None,
+        };
         let path = resources.parent()?.join(HELPER);
         if !path.symlink_metadata().ok()?.is_file() {
             return None;
         }
-        let cdhash = option_env!("MUNDAM_MACOS_WORKER_PILOT_CDHASH")?;
-        let package = package_digest(option_env!("MUNDAM_MACOS_WORKER_PILOT_PACKAGE_SHA256")?)?;
-        let helper = VerifiedHelper::new(path, cdhash.into()).ok()?;
+        let helper = if identifier == QUALIFICATION_IDENTIFIER {
+            VerifiedHelper::stateless_qualification(path, cdhash.into())
+        } else {
+            VerifiedHelper::new(path, cdhash.into())
+        }
+        .ok()?;
         Some(Self {
             helper: Arc::new(helper),
-            runtime: PluginWorkerRuntime::ReferencePackage(package),
+            runtime,
         })
     }
 }

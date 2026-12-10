@@ -1,29 +1,30 @@
 //! Catalog worker dispatch under the desktop lifecycle and shared processing capacity.
 
+#[cfg(any(all(windows, target_arch = "x86_64"), macos_worker_pilot))]
+use crate::core::events::DomainEvent;
 #[cfg(all(windows, target_arch = "x86_64"))]
-use crate::{
-    core::events::DomainEvent,
-    feature::plugins::{bundled_worker::BundledPluginWorker, preview_access::ApprovedPluginWorker},
+use crate::feature::plugins::{
+    bundled_worker::BundledPluginWorker, preview_access::ApprovedPluginWorker,
 };
 use crate::{
     core::{
+        AppError, AppResult,
         plugins::jobs::{
             PluginJobFinish, PluginJobIssue, PluginJobLease, PluginJobStore, PluginWorkerResult,
         },
         processing::budget::ProcessingBudget,
-        AppError, AppResult,
     },
-    feature::plugins::preview_access::{PluginPreviewAttempt, MAX_LEASE_TIME},
+    feature::plugins::preview_access::{MAX_LEASE_TIME, PluginPreviewAttempt},
 };
 use mundam_runtime_transport::Outcome;
 use std::{future::Future, sync::Arc, time::Duration};
-#[cfg(all(windows, target_arch = "x86_64"))]
+#[cfg(any(all(windows, target_arch = "x86_64"), macos_worker_pilot))]
 use tokio::sync::broadcast;
-use tokio::time::{sleep, Instant};
+use tokio::time::{Instant, sleep};
 use tokio_util::sync::CancellationToken;
 
 /// Drains persisted publications. The live bus can wake the drain but carries no work ownership.
-#[cfg(all(windows, target_arch = "x86_64"))]
+#[cfg(any(all(windows, target_arch = "x86_64"), macos_worker_pilot))]
 pub(crate) async fn reconcile_thumbnails<Enqueue>(
     mut events: broadcast::Receiver<DomainEvent>,
     shutdown: CancellationToken,
@@ -71,7 +72,7 @@ pub(crate) async fn reconcile_thumbnails<Enqueue>(
     }
 }
 
-#[cfg(all(windows, target_arch = "x86_64"))]
+#[cfg(any(all(windows, target_arch = "x86_64"), macos_worker_pilot))]
 async fn wait_for_thumbnail_hint(events: &mut broadcast::Receiver<DomainEvent>) {
     loop {
         match events.recv().await {
@@ -154,7 +155,7 @@ pub(crate) async fn finish(
     } else {
         match outcome {
             Ok(Outcome::ComponentCompleted(signature)) => {
-                return service.publish_wit_preview(jobs, lease, signature).await
+                return service.publish_wit_preview(jobs, lease, signature).await;
             }
             Ok(Outcome::HistogramCompleted(histogram)) => {
                 let result = PluginWorkerResult::ImageHistogram {

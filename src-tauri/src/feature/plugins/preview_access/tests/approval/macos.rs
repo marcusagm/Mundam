@@ -9,10 +9,11 @@ use crate::{
         },
         processing::budget::ProcessingBudget,
     },
+    delivery::tauri::plugin_admin::parse_sha256,
     infra::database::plugin_jobs::SqlitePluginJobStore,
     processing::workers::plugins,
 };
-use mundam_runtime_transport::{macos::VerifiedHelper, Outcome};
+use mundam_runtime_transport::{Outcome, macos::VerifiedHelper};
 use std::{io, path::PathBuf};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -61,17 +62,157 @@ async fn plugin_inspector_histogram_resumes_the_job_interrupted_by_shutdown() ->
     run_inspector_histogram(Scenario::Interrupt).await
 }
 
+#[tokio::test]
+#[ignore = "requires the qualification bundle's signed helper and two editor packages"]
+async fn plugin_histogram_qualification_admits_two_editors_and_requires_background_consent()
+-> TestResult {
+    let fixtures = PathBuf::from(
+        std::env::var_os("MUNDAM_MACOS_QUALIFICATION_FIXTURES")
+            .ok_or("missing qualification packages")?,
+    );
+    let helper = qualification_helper(std::env::var("MUNDAM_MACOS_PROOF_CDHASH")?)?;
+    let preview = Publisher::new().await?;
+    let registry = Arc::new(SqlitePluginRegistry::open(&registry_path(&preview)).await?);
+    let service = PluginService::new(registry.clone());
+    let ledger = preview.fixture.ledger.clone();
+    let catalog = ledger.plugin_catalog_id().await?;
+    let jobs = SqlitePluginJobStore(preview.fixture.pool.clone());
+    let cancellation = CancellationToken::new();
+    let runtime = PluginWorkerRuntime::Available;
+
+    let mut targets = Vec::new();
+    let mut identities = Vec::new();
+    for (package_file, publisher_file, background) in [
+        (
+            "Image histogram ARM64 Pilot.mundam-plugin",
+            "publisher.txt",
+            false,
+        ),
+        (
+            "Image histogram ARM64 Second Editor.mundam-plugin",
+            "publisher-secondary.txt",
+            true,
+        ),
+    ] {
+        let editor = tokio::fs::read_to_string(fixtures.join(publisher_file)).await?;
+        let mut fields = editor.lines();
+        let publisher = PublisherAnchor {
+            namespace: fields.next().ok_or("missing editor namespace")?.into(),
+            fingerprint: parse_sha256(fields.next().ok_or("missing editor fingerprint")?)?,
+        };
+        service.trust_publisher(publisher.clone()).await?;
+        let bytes = tokio::fs::read(fixtures.join(package_file)).await?;
+        let package = service.preview(bytes.clone()).await?;
+        service
+            .install(
+                bytes,
+                InstallApproval {
+                    package_digest: package.package_digest,
+                },
+            )
+            .await?;
+        let approval = service
+            .review_activation(catalog.clone(), &package.plugin_id)
+            .await?;
+        service.enable(&approval, Vec::new()).await?;
+        service
+            .enqueue_thumbnail_publication(
+                &jobs,
+                ledger.as_ref(),
+                "asset",
+                &preview.cache_file,
+                i64::MAX,
+                &cancellation,
+            )
+            .await?;
+        assert!(!jobs.has_due_work().await?);
+        if background {
+            service
+                .enable(&approval, vec![Permission::ThumbnailPublishedWorker])
+                .await?;
+        }
+        let revision = registry
+            .lock_approved_package(&catalog, &package.plugin_id)
+            .await?
+            .ok_or("missing qualified package approval")?
+            .package()
+            .revision();
+        let target = || PluginSectionTarget {
+            asset_id: "asset".into(),
+            plugin_id: package.plugin_id.clone(),
+            section_id: "histogram".into(),
+            package_revision: revision.clone(),
+        };
+        if background {
+            service
+                .enqueue_thumbnail_publication(
+                    &jobs,
+                    ledger.as_ref(),
+                    "asset",
+                    &preview.cache_file,
+                    i64::MAX,
+                    &cancellation,
+                )
+                .await?;
+        } else {
+            assert!(matches!(
+                service
+                    .inspector_histogram(ledger.as_ref(), &jobs, target(), runtime, true)
+                    .await?,
+                PluginHistogramState::Pending
+            ));
+        }
+        let lease = jobs.claim().await?.ok_or("missing qualified package job")?;
+        assert_eq!(lease.work.approval.background, background);
+        assert_eq!(lease.work.approval.package_digest, package.package_digest);
+        let worker = service
+            .prepare_signed_worker(
+                ledger.clone(),
+                &preview,
+                plugins::attempt(&lease, cancellation.clone()),
+            )
+            .await?;
+        let outcome = worker.execute_macos(&helper).await?;
+        assert!(matches!(outcome, Outcome::HistogramCompleted(_)));
+        assert!(plugins::finish(&service, &jobs, &lease, Ok(outcome), &cancellation).await?);
+        targets.push(target());
+        identities.push((publisher, package.package_digest));
+    }
+    assert_ne!(identities[0].0.fingerprint, identities[1].0.fingerprint);
+    assert_ne!(identities[0].1, identities[1].1);
+    for target in targets {
+        let PluginHistogramState::Available { data } = service
+            .inspector_histogram(ledger.as_ref(), &jobs, target, runtime, false)
+            .await?
+        else {
+            return Err("missing histogram from the qualified package".into());
+        };
+        assert_eq!((data.width, data.height, data.red[0]), (2, 3, 6));
+    }
+    assert!(!jobs.has_due_work().await?);
+    Ok(())
+}
+
+fn qualification_helper(cdhash: String) -> io::Result<VerifiedHelper> {
+    let helper = PathBuf::from(
+        std::env::var_os("MUNDAM_MACOS_PROOF_HELPER")
+            .ok_or_else(|| io::Error::other("missing signed proof helper"))?,
+    )
+    .canonicalize()?;
+    if std::env::var_os("MUNDAM_MACOS_QUALIFICATION_FIXTURES").is_some() {
+        VerifiedHelper::stateless_qualification(helper, cdhash)
+    } else {
+        VerifiedHelper::new(helper, cdhash)
+    }
+}
+
 async fn run_inspector_histogram(scenario: Scenario) -> TestResult {
     let cdhash = if scenario == Scenario::RejectHelper {
         "0000000000000000000000000000000000000000".into()
     } else {
         std::env::var("MUNDAM_MACOS_PROOF_CDHASH")?
     };
-    let helper = PathBuf::from(
-        std::env::var_os("MUNDAM_MACOS_PROOF_HELPER").ok_or("missing signed proof helper")?,
-    )
-    .canonicalize()?;
-    let helper = Arc::new(VerifiedHelper::new(helper, cdhash)?);
+    let helper = Arc::new(qualification_helper(cdhash)?);
     let component = tokio::fs::read(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(
         "../sdk/plugins/v1/examples/wit-preview-check/target/histogram-reference/wasm32-unknown-unknown/release/image-histogram-reference.component.wasm",
     ))

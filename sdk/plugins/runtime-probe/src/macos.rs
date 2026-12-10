@@ -2,6 +2,29 @@
 
 use std::io;
 
+/// Waits for signature verification without leaving a stopped child on supervisor exit.
+///
+/// # Errors
+/// Rejects a closed broker channel or invalid acknowledgement before accepting input.
+#[cfg(feature = "macos-stateless-qualification")]
+pub fn await_signature_verification() -> io::Result<()> {
+    use mundam_runtime_transport::macos::qualification::{STATELESS_APPROVED, STATELESS_READY};
+    use std::io::{Read, Write};
+
+    let mut output = io::stdout().lock();
+    output.write_all(&[STATELESS_READY])?;
+    output.flush()?;
+    let mut approval = [0];
+    io::stdin().read_exact(&mut approval)?;
+    if approval != [STATELESS_APPROVED] {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "invalid qualification acknowledgement",
+        ));
+    }
+    Ok(())
+}
+
 /// Sets a permanent process limit for this unprivileged helper.
 ///
 /// # Errors

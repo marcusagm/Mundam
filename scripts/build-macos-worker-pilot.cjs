@@ -16,8 +16,6 @@ const desktop = join(root, 'src-tauri');
 const sdk = join(root, 'sdk', 'plugins');
 const runtime = join(root, 'sdk', 'plugins', 'runtime-probe');
 const reference = join(sdk, 'v1', 'examples', 'wit-preview-check');
-const productName = 'Mundam Worker Pilot ARM64';
-const identifier = 'com.marcusmaia.mundam.aceite-worker-arm64';
 const helperDestination = 'Helpers/Mundam Worker.app';
 const fixturesDestination = 'Resources/Worker Pilot Fixtures';
 const referencePackageName = 'Image histogram ARM64 Pilot.mundam-plugin';
@@ -51,7 +49,7 @@ function signedCdhash(path) {
     return match[1];
 }
 
-function stageHelper(directory) {
+function stageHelper(directory, identifier, qualification) {
     const manifest = join(runtime, 'Cargo.toml');
     const artifacts = join(runtime, 'target');
     execute('cargo', [
@@ -63,7 +61,7 @@ function stageHelper(directory) {
         '--target-dir',
         artifacts,
         '--features',
-        'macos-boundary',
+        qualification ? 'macos-stateless-qualification' : 'macos-boundary',
         '--bin',
         'mundam-runtime-probe'
     ]);
@@ -84,28 +82,25 @@ function stageHelper(directory) {
 </dict></plist>
 `
     );
-    const entitlements = join(directory, 'helper.entitlements.plist');
-    writeFileSync(
-        entitlements,
-        `<?xml version="1.0" encoding="UTF-8"?>
+    const signing = ['--force', '--sign', '-'];
+    if (!qualification) {
+        const entitlements = join(directory, 'helper.entitlements.plist');
+        writeFileSync(
+            entitlements,
+            `<?xml version="1.0" encoding="UTF-8"?>
 <plist version="1.0"><dict>
   <key>com.apple.security.app-sandbox</key><true/>
 </dict></plist>
 `
-    );
-    execute('/usr/bin/codesign', [
-        '--force',
-        '--sign',
-        '-',
-        '--entitlements',
-        entitlements,
-        helper
-    ]);
+        );
+        signing.push('--entitlements', entitlements);
+    }
+    execute('/usr/bin/codesign', [...signing, helper]);
     execute('/usr/bin/codesign', ['--verify', '--strict', helper]);
     return helper;
 }
 
-function stageReferencePackage(directory) {
+function stageFixtures(directory, qualification) {
     execute(
         'cargo',
         [
@@ -122,13 +117,42 @@ function stageReferencePackage(directory) {
         reference
     );
     execute(process.execPath, ['--test', 'histogram-reference.test.mjs'], reference);
+    const fixtures = join(directory, 'fixtures');
+    mkdirSync(fixtures);
+    const packages = [
+        stagePackage(directory, fixtures, {
+            publisher,
+            packageName: referencePackageName,
+            name: 'Image histogram ARM64 Pilot',
+            sectionTitle: qualification ? 'Image histogram ARM64 Pilot' : 'Image histogram',
+            publisherFile: 'publisher.txt',
+            background: false
+        })
+    ];
+    if (qualification) {
+        packages.push(
+            stagePackage(directory, fixtures, {
+                publisher: 'org.mundam.acceptance.second-editor',
+                packageName: 'Image histogram ARM64 Second Editor.mundam-plugin',
+                name: 'Image histogram ARM64 Second Editor',
+                sectionTitle: 'Image histogram ARM64 Second Editor',
+                publisherFile: 'publisher-secondary.txt',
+                background: true
+            })
+        );
+    }
+    return { fixtures, packages };
+}
+
+function stagePackage(directory, fixtures, specification) {
     const manifest = JSON.parse(readFileSync(join(reference, 'manifest.json'), 'utf8'));
-    manifest.id = `${publisher}.histogram`;
-    manifest.publisher = publisher;
-    manifest.name = 'Image histogram ARM64 Pilot';
+    manifest.id = `${specification.publisher}.histogram`;
+    manifest.publisher = specification.publisher;
+    manifest.name = specification.name;
     manifest.targets = [{ platform: 'mac', architecture: 'arm64' }];
-    manifest.optionalPermissions = [];
-    const authoring = join(directory, 'reference');
+    manifest.contributes.inspectorSections[0].title = specification.sectionTitle;
+    if (!specification.background) manifest.optionalPermissions = [];
+    const authoring = join(directory, specification.publisher);
     mkdirSync(join(authoring, 'assets'), { recursive: true });
     const manifestPath = join(authoring, 'manifest.json');
     writeFileSync(manifestPath, JSON.stringify(manifest));
@@ -152,27 +176,40 @@ function stageReferencePackage(directory) {
         cwd: root,
         encoding: 'utf8'
     }).trim();
-    const fixtures = join(directory, 'fixtures');
-    mkdirSync(fixtures);
-    const referencePackage = join(fixtures, referencePackageName);
-    execute('cargo', [...sdkCli, 'pack', manifestPath, key, referencePackage]);
+    const output = join(fixtures, specification.packageName);
+    execute('cargo', [...sdkCli, 'pack', manifestPath, key, output]);
     rmSync(key);
-    writeFileSync(join(fixtures, 'publisher.txt'), `${publisher}\n${fingerprint}\n`);
-    return { fixtures, packageDigest: digest(referencePackage) };
+    writeFileSync(
+        join(fixtures, specification.publisherFile),
+        `${specification.publisher}\n${fingerprint}\n`
+    );
+    return { name: specification.packageName, digest: digest(output) };
 }
 
 function build() {
-    if (process.platform !== 'darwin' || process.arch !== 'arm64' || process.argv.length !== 2) {
+    const options = process.argv.slice(2);
+    const qualification = options.length === 1 && options[0] === '--qualification';
+    if (
+        process.platform !== 'darwin' ||
+        process.arch !== 'arm64' ||
+        (options.length !== 0 && !qualification)
+    ) {
         throw new Error(
-            'The plugin worker pilot requires native Apple Silicon and takes no arguments.'
+            'The plugin worker pilot requires native Apple Silicon. Use --qualification for the experimental build.'
         );
     }
+    const productName = qualification
+        ? 'Mundam Worker Qualification ARM64'
+        : 'Mundam Worker Pilot ARM64';
+    const identifier = qualification
+        ? 'com.marcusmaia.mundam.qualificacao-worker-arm64'
+        : 'com.marcusmaia.mundam.aceite-worker-arm64';
     const directory = mkdtempSync(join(tmpdir(), 'mundam-worker-pilot-'));
     try {
-        const helper = stageHelper(directory);
+        const helper = stageHelper(directory, identifier, qualification);
         const expected = digest(join(helper, executable));
         const cdhash = signedCdhash(join(helper, executable));
-        const { fixtures, packageDigest } = stageReferencePackage(directory);
+        const { fixtures, packages } = stageFixtures(directory, qualification);
         const metadata = execFileSync(
             'cargo',
             ['metadata', '--locked', '--no-deps', '--format-version', '1'],
@@ -189,8 +226,15 @@ function build() {
                 macOS: { files: { [helperDestination]: helper, [fixturesDestination]: fixtures } }
             }
         };
-        process.env.MUNDAM_MACOS_WORKER_PILOT_CDHASH = cdhash;
-        process.env.MUNDAM_MACOS_WORKER_PILOT_PACKAGE_SHA256 = packageDigest;
+        delete process.env.MUNDAM_MACOS_WORKER_PILOT_CDHASH;
+        delete process.env.MUNDAM_MACOS_WORKER_PILOT_PACKAGE_SHA256;
+        delete process.env.MUNDAM_MACOS_WORKER_QUALIFICATION_CDHASH;
+        if (qualification) {
+            process.env.MUNDAM_MACOS_WORKER_QUALIFICATION_CDHASH = cdhash;
+        } else {
+            process.env.MUNDAM_MACOS_WORKER_PILOT_CDHASH = cdhash;
+            process.env.MUNDAM_MACOS_WORKER_PILOT_PACKAGE_SHA256 = packages[0].digest;
+        }
         execute(process.execPath, [
             join(__dirname, 'tauri.cjs'),
             'build',
@@ -214,11 +258,13 @@ function build() {
         if (digest(installedExecutable) !== expected) {
             throw new Error('The bundled worker changed after signing.');
         }
-        if (
-            digest(join(bundle, 'Contents', fixturesDestination, referencePackageName)) !==
-            packageDigest
-        ) {
-            throw new Error('The reference package changed while bundling.');
+        for (const fixture of packages) {
+            if (
+                digest(join(bundle, 'Contents', fixturesDestination, fixture.name)) !==
+                fixture.digest
+            ) {
+                throw new Error(`The package changed while bundling: ${fixture.name}`);
+            }
         }
         execute('/usr/bin/codesign', ['--force', '--sign', '-', bundle]);
         execute('/usr/bin/codesign', ['--verify', '--strict', '--deep', bundle]);

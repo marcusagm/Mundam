@@ -284,7 +284,21 @@ pub async fn run() -> TestResult {
     let mode = env::args_os().nth(1);
     let stateless = mode.as_deref() == Some(OsStr::new("--stateless-experiment"));
     let direct = mode.as_deref() == Some(OsStr::new("--direct-experiment"));
-    let (launch, control_argument): (Launcher<'_>, &str) = if stateless {
+    let verified_stateless =
+        direct && env::var_os("MUNDAM_MACOS_PROOF_STATELESS").as_deref() == Some(OsStr::new("1"));
+    let launch_control_verified_stateless = |executable: &Path, arguments: &[&OsStr]| {
+        mundam_runtime_transport::macos::qualification::launch_stateless_verified(
+            executable,
+            arguments,
+            &super::spawn::fixture_cdhash(executable)?,
+        )
+    };
+    let (launch, control_argument): (Launcher<'_>, &str) = if verified_stateless {
+        (
+            &launch_control_verified_stateless,
+            "--verified-stateless-control",
+        )
+    } else if stateless {
         (&super::spawn::stateless, "--control")
     } else if direct {
         (&super::spawn::direct, "--direct-control")
@@ -339,7 +353,7 @@ pub async fn run() -> TestResult {
         ],
     )
     .await?;
-    let (restricted_control, process_outcomes): (_, &[_]) = if stateless {
+    let (restricted_control, process_outcomes): (_, &[_]) = if stateless || verified_stateless {
         // The process limit can reject the subprocess before the sandbox checks its path.
         (
             current.as_path(),
@@ -382,7 +396,13 @@ pub async fn run() -> TestResult {
         let (_, cdhash) = packaged
             .as_ref()
             .ok_or_else(|| io::Error::other("missing packaged helper identity"))?;
-        super::spawn::direct_verified(executable, arguments, cdhash)
+        if verified_stateless {
+            mundam_runtime_transport::macos::qualification::launch_stateless_verified(
+                executable, arguments, cdhash,
+            )
+        } else {
+            super::spawn::direct_verified(executable, arguments, cdhash)
+        }
     };
     let (worker, launch) = if let Some((worker, _)) = packaged.as_ref() {
         (worker.clone(), &packaged_launch as Launcher<'_>)
@@ -391,6 +411,24 @@ pub async fn run() -> TestResult {
     } else {
         (test_bundle(&root, "worker", binary).await?, launch)
     };
+    if verified_stateless {
+        use mundam_runtime_transport::macos::qualification::{STATELESS_READY, spawn_stateless};
+
+        assert!(
+            packaged.is_some(),
+            "verified stateless proof needs the packaged helper"
+        );
+        let (mut child, mut stream) = spawn_stateless(&worker, &[])?;
+        let ready = timeout(LIMIT, stream.read_u8()).await??;
+        assert_eq!(ready, STATELESS_READY);
+        drop(stream);
+        let exit = timeout(LIMIT, child.wait()).await??;
+        assert!(
+            !exit.status.success(),
+            "helper accepted a closed authorization channel"
+        );
+        eprintln!("The verified stateless helper exited when its authorization channel closed.");
+    }
     let module = fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join(
         "../v1/examples/wit-preview-check/target/histogram-reference/wasm32-unknown-unknown/release/image-histogram-reference.component.wasm",
     ))?;

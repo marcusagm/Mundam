@@ -1,6 +1,5 @@
 //! Composes the plugin consumer with desktop resources and the active catalog.
 
-#[cfg(windows)]
 use crate::core::events::AppEventBus;
 use crate::{
     bootstrap::AppDirectories,
@@ -52,14 +51,15 @@ pub(super) fn start(
         .clone();
     let shutdown = lifecycle.child_token();
     let jobs = app.state::<Arc<dyn PluginJobStore>>().inner().clone();
-    #[cfg(windows)]
-    start_thumbnail_trigger(
-        app,
-        lifecycle,
-        profile.clone(),
-        ledger.clone(),
-        jobs.clone(),
-    );
+    if matches!(runtime, PluginWorkerRuntime::Available) {
+        start_thumbnail_trigger(
+            app,
+            lifecycle,
+            profile.clone(),
+            ledger.clone(),
+            jobs.clone(),
+        );
+    }
     let worker_shutdown = shutdown.clone();
     let app_handle = app.clone();
     #[cfg(windows)]
@@ -115,7 +115,6 @@ pub(super) fn start(
     app.manage(runtime);
 }
 
-#[cfg(windows)]
 fn start_thumbnail_trigger(
     app: &AppHandle,
     lifecycle: &LifecycleRegistry,

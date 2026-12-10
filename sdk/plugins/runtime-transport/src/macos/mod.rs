@@ -6,7 +6,10 @@ mod launch;
 /// Low-level controls used by the disposable native boundary suite.
 #[doc(hidden)]
 pub mod qualification {
-    pub use super::launch::{NativeChild, launch_verified, spawn};
+    pub use super::launch::{
+        NativeChild, STATELESS_APPROVED, STATELESS_PROFILE, STATELESS_READY,
+        launch_stateless_verified, launch_verified, spawn, spawn_stateless,
+    };
 }
 
 use crate::{
@@ -25,6 +28,7 @@ const MAX_WALL_TIME: Duration = Duration::from_secs(5);
 pub struct VerifiedHelper {
     executable: PathBuf,
     cdhash: String,
+    stateless_qualification: bool,
 }
 
 impl VerifiedHelper {
@@ -39,7 +43,21 @@ impl VerifiedHelper {
                 "invalid helper configuration",
             ));
         }
-        Ok(Self { executable, cdhash })
+        Ok(Self {
+            executable,
+            cdhash,
+            stateless_qualification: false,
+        })
+    }
+
+    /// Selects the deny-by-default launcher for the stateless local qualification bundle.
+    ///
+    /// # Errors
+    /// Rejects relative paths and malformed CDHashes.
+    pub fn stateless_qualification(executable: PathBuf, cdhash: String) -> io::Result<Self> {
+        let mut helper = Self::new(executable, cdhash)?;
+        helper.stateless_qualification = true;
+        Ok(helper)
     }
 
     /// Exchanges one approved preview request after verifying the suspended child.
@@ -72,8 +90,13 @@ impl VerifiedHelper {
         }
         let executable = self.executable.clone();
         let cdhash = self.cdhash.clone();
+        let launch = if self.stateless_qualification {
+            launch::launch_stateless_verified
+        } else {
+            launch::launch_verified
+        };
         let (mut child, mut stream) =
-            tokio::task::spawn_blocking(move || launch::launch_verified(&executable, &[], &cdhash))
+            tokio::task::spawn_blocking(move || launch(&executable, &[], &cdhash))
                 .await
                 .map_err(io::Error::other)??;
 

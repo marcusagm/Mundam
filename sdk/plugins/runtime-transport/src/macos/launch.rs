@@ -1,8 +1,8 @@
 //! Creates and owns a macOS child with explicitly inherited descriptors.
 
-use super::identity::verify_suspended_process;
+use super::identity::verify_process;
 use std::{
-    ffi::{CString, OsStr},
+    ffi::{CString, OsStr, OsString},
     io,
     mem::MaybeUninit,
     os::unix::{ffi::OsStrExt, io::AsRawFd, net::UnixStream, process::ExitStatusExt},
@@ -12,6 +12,18 @@ use std::{
     time::Duration,
 };
 use tokio::time::sleep;
+
+/// Bytes that precede the broker protocol in the experimental helper.
+pub const STATELESS_READY: u8 = b'R';
+pub const STATELESS_APPROVED: u8 = b'A';
+
+/// Denies external services and writes in the local stateless qualification.
+pub const STATELESS_PROFILE: &str = r#"(version 1) (deny default)
+    (allow process-exec (literal (param "WORKER")))
+    (allow file-read-data (literal "/"))
+    (allow file-read* (literal (param "WORKER"))
+        (subpath "/System/Library") (subpath "/usr/lib"))
+    (allow sysctl-read)"#;
 
 struct SpawnAttributes(libc::posix_spawnattr_t);
 
@@ -53,6 +65,91 @@ pub fn launch_verified(
         return Err(error);
     }
     Ok((process, stream))
+}
+
+/// Applies the laboratory profile before exec and checks the final waiting helper.
+///
+/// # Errors
+/// Refuses a failed sandbox startup, missing handshake or unexpected code identity.
+pub fn launch_stateless_verified(
+    executable: &Path,
+    arguments: &[&OsStr],
+    approved: &str,
+) -> io::Result<(NativeChild, tokio::net::UnixStream)> {
+    let (mut process, stream) = spawn_stateless(executable, arguments)?;
+    if let Err(error) = authorize_stateless_helper(&process, &stream, approved) {
+        process.stop()?;
+        return Err(error);
+    }
+    Ok((process, stream))
+}
+
+/// Starts the pre-exec sandbox without authorizing the broker handshake.
+pub fn spawn_stateless(
+    executable: &Path,
+    arguments: &[&OsStr],
+) -> io::Result<(NativeChild, tokio::net::UnixStream)> {
+    if !executable.is_absolute() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "invalid helper path",
+        ));
+    }
+    let mut worker = OsString::from("WORKER=");
+    worker.push(executable);
+    let mut command = vec![
+        OsStr::new("-D"),
+        worker.as_os_str(),
+        OsStr::new("-p"),
+        OsStr::new(STATELESS_PROFILE),
+        executable.as_os_str(),
+    ];
+    command.extend_from_slice(arguments);
+    spawn(Path::new("/usr/bin/sandbox-exec"), &command, false)
+}
+
+fn authorize_stateless_helper(
+    process: &NativeChild,
+    stream: &tokio::net::UnixStream,
+    approved: &str,
+) -> io::Result<()> {
+    let mut descriptor = libc::pollfd {
+        fd: stream.as_raw_fd(),
+        events: libc::POLLIN,
+        revents: 0,
+    };
+    // SAFETY: The descriptor belongs to the live socket and the poll slot is writable.
+    let ready = unsafe { libc::poll(&mut descriptor, 1, 2_000) };
+    if ready < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    if ready == 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::TimedOut,
+            "sandboxed helper did not respond",
+        ));
+    }
+    let mut marker = 0u8;
+    // SAFETY: The live stream has no other reader yet; marker has room for one byte.
+    let received = unsafe { libc::recv(descriptor.fd, (&mut marker as *mut u8).cast(), 1, 0) };
+    if received != 1 || marker != STATELESS_READY {
+        return Err(io::Error::other("invalid sandboxed helper handshake"));
+    }
+    process.verify(approved)?;
+    let approved_marker = STATELESS_APPROVED;
+    // SAFETY: The live stream has no other writer yet; the marker is one byte.
+    let sent = unsafe {
+        libc::send(
+            descriptor.fd,
+            (&raw const approved_marker).cast(),
+            1,
+            libc::MSG_NOSIGNAL,
+        )
+    };
+    if sent != 1 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
 }
 
 /// Starts a host-selected command with only the private broker stream and stderr.
@@ -138,6 +235,13 @@ pub struct NativeExit {
 }
 
 impl NativeChild {
+    fn verify(&self, approved: &str) -> io::Result<()> {
+        let process = self
+            .0
+            .ok_or_else(|| io::Error::other("helper process was already reaped"))?;
+        verify_process(process, approved)
+    }
+
     /// Resumes a suspended child only after dynamic signature verification.
     /// # Errors
     /// Rejects identity mismatches, reaped children and failed signals.
@@ -145,7 +249,7 @@ impl NativeChild {
         let process = self
             .0
             .ok_or_else(|| io::Error::other("helper process was already reaped"))?;
-        verify_suspended_process(process, approved)?;
+        self.verify(approved)?;
         // SAFETY: The process belongs to this wrapper and has not been reaped.
         if unsafe { libc::kill(process, libc::SIGCONT) } != 0 {
             return Err(io::Error::last_os_error());

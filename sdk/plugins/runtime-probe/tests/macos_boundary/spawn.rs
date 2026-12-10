@@ -1,9 +1,9 @@
 //! Launches the sandbox proof and its alternative laboratory controls.
 
-use mundam_runtime_transport::macos::qualification::spawn;
 pub(super) use mundam_runtime_transport::macos::qualification::{
     NativeChild as FixtureProcess, launch_verified as direct_verified,
 };
+use mundam_runtime_transport::macos::qualification::{STATELESS_PROFILE, spawn};
 use std::{
     ffi::{OsStr, OsString},
     io,
@@ -100,14 +100,7 @@ fn shell_fixture(
             OsString::from("-D"),
             worker,
             OsString::from("-p"),
-            OsString::from(
-                r#"(version 1) (deny default)
-                (allow process-exec (literal (param "WORKER")))
-                (allow file-read-data (literal "/"))
-                (allow file-read* (literal (param "WORKER"))
-                    (subpath "/System/Library") (subpath "/usr/lib"))
-                (allow sysctl-read)"#,
-            ),
+            OsString::from(STATELESS_PROFILE),
         ]);
     }
     command.push(executable.as_os_str().to_owned());

@@ -1,4 +1,4 @@
-//! Verifies the running code identity before the host releases a suspended helper.
+//! Verifies the code identity before the host sends any workload data.
 
 use objc2_core_foundation::{CFDictionary, CFNumber, CFRetained, CFString};
 use objc2_security::{SecCSFlags, SecCode, SecRequirement, errSecSuccess, kSecGuestAttributePid};
@@ -11,15 +11,15 @@ pub(super) fn valid_cdhash(cdhash: &str) -> bool {
     cdhash.len() == 40 && cdhash.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
-/// Validates a suspended child against the caller's approved Code Directory hash.
+/// Validates the child against the caller's approved Code Directory hash.
 ///
-/// The caller owns the child and keeps it suspended until this check succeeds.
+/// The caller owns the child and withholds the broker request until this check succeeds.
 /// The expected hash comes from the trusted signing step, outside package input.
 ///
 /// # Errors
 /// Rejects invalid arguments, unavailable process identity or failure to satisfy
 /// the code signature requirement.
-pub(super) fn verify_suspended_process(pid: libc::pid_t, expected_cdhash: &str) -> io::Result<()> {
+pub(super) fn verify_process(pid: libc::pid_t, expected_cdhash: &str) -> io::Result<()> {
     if pid <= 0 || !valid_cdhash(expected_cdhash) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -55,14 +55,11 @@ pub(super) fn verify_suspended_process(pid: libc::pid_t, expected_cdhash: &str) 
             NonNull::from(&mut process),
         )
     };
-    let process = retained_result(status, process, "could not identify the suspended helper")?;
+    let process = retained_result(status, process, "could not identify the helper")?;
     // SAFETY: The code and requirement are valid retained objects obtained above.
     let status = unsafe { process.check_validity(SecCSFlags::DefaultFlags, Some(&requirement)) };
     if status != errSecSuccess {
-        return Err(security_error(
-            "suspended helper failed signature validation",
-            status,
-        ));
+        return Err(security_error("helper failed signature validation", status));
     }
     Ok(())
 }
